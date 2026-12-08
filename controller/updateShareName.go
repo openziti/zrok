@@ -30,17 +30,15 @@ func (h *updateShareNameHandler) Handle(params share.UpdateShareNameParams, prin
 		return share.NewUpdateShareNameNotFound()
 	}
 
-	// check namespace grant
-	if !ns.Open {
-		granted, err := str.CheckNamespaceGrant(ns.Id, int(principal.ID), trx)
-		if err != nil {
-			dl.Errorf("error checking namespace grant for account '%v' and namespace '%v': %v", principal.Email, ns.Token, err)
-			return share.NewUpdateShareNameInternalServerError()
-		}
-		if !granted {
-			dl.Errorf("account '%v' is not granted access to namespace '%v'", principal.Email, ns.Token)
-			return share.NewUpdateShareNameUnauthorized()
-		}
+	// check namespace access
+	granted, err := accountMayUseNamespace(ns, int(principal.ID), trx)
+	if err != nil {
+		dl.Errorf("error checking namespace grant for account '%v' and namespace '%v': %v", principal.Email, ns.Token, err)
+		return share.NewUpdateShareNameInternalServerError()
+	}
+	if !granted {
+		dl.Errorf("account '%v' is not granted access to namespace '%v'", principal.Email, ns.Token)
+		return share.NewUpdateShareNameUnauthorized()
 	}
 
 	// find existing name

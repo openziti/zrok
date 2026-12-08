@@ -1,6 +1,7 @@
 package store
 
 import (
+	"os"
 	"testing"
 
 	"github.com/jmoiron/sqlx"
@@ -16,9 +17,22 @@ type repairStoreFixture struct {
 	names map[string]int
 }
 
+// testPostgresVariable names a PostgreSQL connection string for the fixture to run on in place of in-memory
+// sqlite. it must name a dedicated, empty database: the fixture inserts fixed tokens and emails, and rolls
+// back everything it does, so one such database serves every test in the package.
+const testPostgresVariable = "ZROK2_TEST_POSTGRES"
+
+// setupRepairStoreFixture opens a store with one account, environment and open namespace, all inside one
+// transaction that is rolled back when the test ends. the store is in-memory sqlite unless
+// ZROK2_TEST_POSTGRES names a PostgreSQL database. tests on it must not assert literal row ids: a
+// PostgreSQL sequence advances across a rolled-back transaction.
 func setupRepairStoreFixture(t *testing.T) *repairStoreFixture {
 	t.Helper()
-	str, err := Open(&Config{Path: ":memory:", Type: "sqlite3"})
+	cfg := &Config{Path: ":memory:", Type: "sqlite3"}
+	if path := os.Getenv(testPostgresVariable); path != "" {
+		cfg = &Config{Path: path, Type: "postgres"}
+	}
+	str, err := Open(cfg)
 	require.NoError(t, err)
 	t.Cleanup(func() { require.NoError(t, str.Close()) })
 	trx, err := str.Begin()

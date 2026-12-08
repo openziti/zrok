@@ -28,17 +28,15 @@ func (h *deleteShareNameHandler) Handle(params share.DeleteShareNameParams, prin
 		return share.NewDeleteShareNameNotFound()
 	}
 
-	if !ns.Open {
-		// check namespace grant
-		granted, err := str.CheckNamespaceGrant(ns.Id, int(principal.ID), trx)
-		if err != nil {
-			dl.Errorf("error checking namespace grant for account '%v' and namespace '%v': %v", principal.Email, ns.Token, err)
-			return share.NewDeleteShareNameInternalServerError()
-		}
-		if !granted {
-			dl.Errorf("account '%v' is not granted access to namespace '%v'", principal.Email, ns.Token)
-			return share.NewDeleteShareNameUnauthorized()
-		}
+	// check namespace access
+	granted, err := accountMayUseNamespace(ns, int(principal.ID), trx)
+	if err != nil {
+		dl.Errorf("error checking namespace grant for account '%v' and namespace '%v': %v", principal.Email, ns.Token, err)
+		return share.NewDeleteShareNameInternalServerError()
+	}
+	if !granted {
+		dl.Errorf("account '%v' is not granted access to namespace '%v'", principal.Email, ns.Token)
+		return share.NewDeleteShareNameUnauthorized()
 	}
 
 	// find allocated name
