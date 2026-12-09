@@ -43,6 +43,7 @@ export * from './ListFrontends200ResponseInner';
 export * from './ListLimitClassesRequest';
 export * from './ListMemberships200Response';
 export * from './ListMemberships200ResponseMembershipsInner';
+export * from './ListNames200ResponseInner';
 export * from './ListNamespaces200ResponseInner';
 export * from './ListOrganizationMembers200Response';
 export * from './ListOrganizationMembers200ResponseMembersInner';

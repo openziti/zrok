@@ -23,7 +23,7 @@ On share create, a failed `frontend_mappings` insert fails the request; the shar
 
 ## Name availability
 
-A name whose share has been deleted can still carry a live `share_name_mappings` row, or a `frontend_mappings` row, written before `teardownShare` released names on every path. `healSeveredName` (`controller/healSeveredName.go`) is the one availability check for a name; share create (for a user-specified name), `createShareName` and `deleteShareName` all call it, inside the request's transaction. It reads the name's live mappings with their share state, and the name's frontend mappings on the namespace's dynamic frontends:
+A name whose share has been deleted can still carry a live `share_name_mappings` row, or a `frontend_mappings` row, written before `teardownShare` released names on every path. `healSeveredName` (`controller/healSeveredName.go`) is the one availability check for a name; share create (for a user-specified name), `createShareName`, `deleteShareName` and the admin `deleteName` all call it, inside the request's transaction. It reads the name's live mappings with their share state, and the name's frontend mappings on the namespace's dynamic frontends:
 
 - Any mapping whose share is live, or a frontend mapping with no share row at all, is a conflict carrying the holder's token. Nothing is modified, and the handler answers 409 `name '<name>' in namespace '<ns>' is in use by share '<token>'; run 'zrok2 delete share <token>' to release it`.
 - Otherwise every mapping is dead: each share name mapping is soft-deleted, each frontend mapping is removed, and each is logged at info with the dead share's token. The request then proceeds as if the name had been free.

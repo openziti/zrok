@@ -77,6 +77,7 @@ __all__ = [
     "ListLimitClassesRequest",
     "ListMemberships200Response",
     "ListMemberships200ResponseMembershipsInner",
+    "ListNames200ResponseInner",
     "ListNamespaces200ResponseInner",
     "ListOrganizationMembers200Response",
     "ListOrganizationMembers200ResponseMembersInner",
@@ -191,6 +192,7 @@ from zrok_api.models.list_frontends200_response_inner import ListFrontends200Res
 from zrok_api.models.list_limit_classes_request import ListLimitClassesRequest as ListLimitClassesRequest
 from zrok_api.models.list_memberships200_response import ListMemberships200Response as ListMemberships200Response
 from zrok_api.models.list_memberships200_response_memberships_inner import ListMemberships200ResponseMembershipsInner as ListMemberships200ResponseMembershipsInner
+from zrok_api.models.list_names200_response_inner import ListNames200ResponseInner as ListNames200ResponseInner
 from zrok_api.models.list_namespaces200_response_inner import ListNamespaces200ResponseInner as ListNamespaces200ResponseInner
 from zrok_api.models.list_organization_members200_response import ListOrganizationMembers200Response as ListOrganizationMembers200Response
 from zrok_api.models.list_organization_members200_response_members_inner import ListOrganizationMembers200ResponseMembersInner as ListOrganizationMembers200ResponseMembersInner

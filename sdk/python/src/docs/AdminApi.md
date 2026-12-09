@@ -18,6 +18,7 @@ Method | HTTP request | Description
 [**delete_frontend**](AdminApi.md#delete_frontend) | **DELETE** /frontend | 
 [**delete_frontend_grant**](AdminApi.md#delete_frontend_grant) | **DELETE** /frontend/grant | 
 [**delete_identity**](AdminApi.md#delete_identity) | **DELETE** /identity | 
+[**delete_name**](AdminApi.md#delete_name) | **DELETE** /name/{namespaceToken}/{name} | 
 [**delete_namespace**](AdminApi.md#delete_namespace) | **DELETE** /namespace | 
 [**delete_organization**](AdminApi.md#delete_organization) | **DELETE** /organization | 
 [**get_name**](AdminApi.md#get_name) | **GET** /name/{namespaceToken}/{name} | 
@@ -28,6 +29,7 @@ Method | HTTP request | Description
 [**list_frontend_namespace_mappings**](AdminApi.md#list_frontend_namespace_mappings) | **GET** /frontend/namespace/mapping/{frontendToken} | 
 [**list_frontends**](AdminApi.md#list_frontends) | **GET** /frontends | 
 [**list_limit_classes**](AdminApi.md#list_limit_classes) | **POST** /limit-class/list | 
+[**list_names**](AdminApi.md#list_names) | **GET** /names/{namespaceToken} | 
 [**list_namespace_frontend_mappings**](AdminApi.md#list_namespace_frontend_mappings) | **GET** /namespace/frontend/mapping/{namespaceToken} | 
 [**list_namespaces**](AdminApi.md#list_namespaces) | **GET** /namespaces | 
 [**list_organization_members**](AdminApi.md#list_organization_members) | **POST** /organization/list | 
@@ -1105,6 +1107,83 @@ void (empty response body)
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 
+# **delete_name**
+> delete_name(namespace_token, name)
+
+### Example
+
+* Api Key Authentication (key):
+
+```python
+import zrok_api
+from zrok_api.rest import ApiException
+from pprint import pprint
+
+# Defining the host is optional and defaults to /api/v2
+# See configuration.py for a list of all supported configuration parameters.
+configuration = zrok_api.Configuration(
+    host = "/api/v2"
+)
+
+# The client must configure the authentication and authorization parameters
+# in accordance with the API server security policy.
+# Examples for each auth method are provided below, use the example that
+# satisfies your auth use case.
+
+# Configure API key authorization: key
+configuration.api_key['key'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['key'] = 'Bearer'
+
+# Enter a context with an instance of the API client
+with zrok_api.ApiClient(configuration) as api_client:
+    # Create an instance of the API class
+    api_instance = zrok_api.AdminApi(api_client)
+    namespace_token = 'namespace_token_example' # str | 
+    name = 'name_example' # str | 
+
+    try:
+        api_instance.delete_name(namespace_token, name)
+    except Exception as e:
+        print("Exception when calling AdminApi->delete_name: %s\n" % e)
+```
+
+
+
+### Parameters
+
+
+Name | Type | Description  | Notes
+------------- | ------------- | ------------- | -------------
+ **namespace_token** | **str**|  | 
+ **name** | **str**|  | 
+
+### Return type
+
+void (empty response body)
+
+### Authorization
+
+[key](../README.md#key)
+
+### HTTP request headers
+
+ - **Content-Type**: Not defined
+ - **Accept**: application/zrok.v1+json
+
+### HTTP response details
+
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+**200** | ok |  -  |
+**401** | unauthorized |  -  |
+**404** | namespace or name not found |  -  |
+**409** | name held by a share |  -  |
+**500** | internal server error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
 # **delete_namespace**
 > delete_namespace(body=body)
 
@@ -1861,6 +1940,85 @@ Name | Type | Description  | Notes
 |-------------|-------------|------------------|
 **200** | limit classes |  -  |
 **401** | unauthorized |  -  |
+**500** | internal server error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+# **list_names**
+> List[ListNames200ResponseInner] list_names(namespace_token, email=email)
+
+### Example
+
+* Api Key Authentication (key):
+
+```python
+import zrok_api
+from zrok_api.models.list_names200_response_inner import ListNames200ResponseInner
+from zrok_api.rest import ApiException
+from pprint import pprint
+
+# Defining the host is optional and defaults to /api/v2
+# See configuration.py for a list of all supported configuration parameters.
+configuration = zrok_api.Configuration(
+    host = "/api/v2"
+)
+
+# The client must configure the authentication and authorization parameters
+# in accordance with the API server security policy.
+# Examples for each auth method are provided below, use the example that
+# satisfies your auth use case.
+
+# Configure API key authorization: key
+configuration.api_key['key'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['key'] = 'Bearer'
+
+# Enter a context with an instance of the API client
+with zrok_api.ApiClient(configuration) as api_client:
+    # Create an instance of the API class
+    api_instance = zrok_api.AdminApi(api_client)
+    namespace_token = 'namespace_token_example' # str | 
+    email = 'email_example' # str | limit the listing to the account with this email (optional)
+
+    try:
+        api_response = api_instance.list_names(namespace_token, email=email)
+        print("The response of AdminApi->list_names:\n")
+        pprint(api_response)
+    except Exception as e:
+        print("Exception when calling AdminApi->list_names: %s\n" % e)
+```
+
+
+
+### Parameters
+
+
+Name | Type | Description  | Notes
+------------- | ------------- | ------------- | -------------
+ **namespace_token** | **str**|  | 
+ **email** | **str**| limit the listing to the account with this email | [optional] 
+
+### Return type
+
+[**List[ListNames200ResponseInner]**](ListNames200ResponseInner.md)
+
+### Authorization
+
+[key](../README.md#key)
+
+### HTTP request headers
+
+ - **Content-Type**: Not defined
+ - **Accept**: application/zrok.v1+json
+
+### HTTP response details
+
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+**200** | ok |  -  |
+**401** | unauthorized |  -  |
+**404** | namespace or account not found |  -  |
 **500** | internal server error |  -  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)

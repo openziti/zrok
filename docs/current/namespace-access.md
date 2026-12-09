@@ -34,3 +34,11 @@ Removing a grant, or closing a namespace that was open, stops new use at once: t
 Closing a namespace that was open does this to every account without a grant. Names they reserved while it was open stay theirs and stop working until a grant arrives; an operator who closes a namespace grants the accounts that should keep using it.
 
 Granting the account again restores everything: its names reappear in its listings and its shares on them can be created.
+
+## Releasing names after removing access
+
+Run `zrok2 admin list names <namespaceToken>` to see the namespace's names, or pass the account's email as a second argument to see only its names. Each row includes the owner, whether the name is reserved, when it was created, and the token of the share holding it, if any.
+
+Run `zrok2 admin delete name <namespaceToken> <name>` for each name to release. The command can delete another account's name even when that account has lost access to the namespace. If a share still holds the name, the command reports the share token. Delete the name again after the owner ends the share.
+
+The admin API exposes these operations as `GET /names/{namespaceToken}` with an optional `email` query parameter and `DELETE /name/{namespaceToken}/{name}`. A held name returns 409.

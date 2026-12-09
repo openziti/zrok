@@ -114,6 +114,7 @@ Class | Method | HTTP request | Description
 *AdminApi* | [**delete_frontend**](docs/AdminApi.md#delete_frontend) | **DELETE** /frontend | 
 *AdminApi* | [**delete_frontend_grant**](docs/AdminApi.md#delete_frontend_grant) | **DELETE** /frontend/grant | 
 *AdminApi* | [**delete_identity**](docs/AdminApi.md#delete_identity) | **DELETE** /identity | 
+*AdminApi* | [**delete_name**](docs/AdminApi.md#delete_name) | **DELETE** /name/{namespaceToken}/{name} | 
 *AdminApi* | [**delete_namespace**](docs/AdminApi.md#delete_namespace) | **DELETE** /namespace | 
 *AdminApi* | [**delete_organization**](docs/AdminApi.md#delete_organization) | **DELETE** /organization | 
 *AdminApi* | [**get_name**](docs/AdminApi.md#get_name) | **GET** /name/{namespaceToken}/{name} | 
@@ -124,6 +125,7 @@ Class | Method | HTTP request | Description
 *AdminApi* | [**list_frontend_namespace_mappings**](docs/AdminApi.md#list_frontend_namespace_mappings) | **GET** /frontend/namespace/mapping/{frontendToken} | 
 *AdminApi* | [**list_frontends**](docs/AdminApi.md#list_frontends) | **GET** /frontends | 
 *AdminApi* | [**list_limit_classes**](docs/AdminApi.md#list_limit_classes) | **POST** /limit-class/list | 
+*AdminApi* | [**list_names**](docs/AdminApi.md#list_names) | **GET** /names/{namespaceToken} | 
 *AdminApi* | [**list_namespace_frontend_mappings**](docs/AdminApi.md#list_namespace_frontend_mappings) | **GET** /namespace/frontend/mapping/{namespaceToken} | 
 *AdminApi* | [**list_namespaces**](docs/AdminApi.md#list_namespaces) | **GET** /namespaces | 
 *AdminApi* | [**list_organization_members**](docs/AdminApi.md#list_organization_members) | **POST** /organization/list | 
@@ -226,6 +228,7 @@ Class | Method | HTTP request | Description
  - [ListLimitClassesRequest](docs/ListLimitClassesRequest.md)
  - [ListMemberships200Response](docs/ListMemberships200Response.md)
  - [ListMemberships200ResponseMembershipsInner](docs/ListMemberships200ResponseMembershipsInner.md)
+ - [ListNames200ResponseInner](docs/ListNames200ResponseInner.md)
  - [ListNamespaces200ResponseInner](docs/ListNamespaces200ResponseInner.md)
  - [ListOrganizationMembers200Response](docs/ListOrganizationMembers200Response.md)
  - [ListOrganizationMembers200ResponseMembersInner](docs/ListOrganizationMembers200ResponseMembersInner.md)

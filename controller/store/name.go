@@ -18,6 +18,11 @@ type NameWithShareToken struct {
 	ShareToken *string
 }
 
+type NameWithOwnerAndShareToken struct {
+	NameWithShareToken
+	AccountEmail string
+}
+
 type NameWithNamespace struct {
 	Name
 	NamespaceName string
@@ -144,6 +149,27 @@ func (str *Store) FindNameWithShareTokenByNamespaceAndName(namespaceId int, name
 		return nil, errors.Wrap(err, "error finding name with share token by namespace and name")
 	}
 	return nwst, nil
+}
+
+func (str *Store) FindNamesWithOwnersForNamespace(namespaceId int, accountId *int, trx *sqlx.Tx) ([]*NameWithOwnerAndShareToken, error) {
+	query := `select n.*, a.email as account_email, s.token as share_token
+		from names n
+		join accounts a on n.account_id = a.id
+		left join share_name_mappings snm on n.id = snm.name_id and not snm.deleted
+		left join shares s on snm.share_id = s.id and not s.deleted
+		where n.namespace_id = $1 and not n.deleted`
+	args := []any{namespaceId}
+	if accountId != nil {
+		query += " and n.account_id = $2"
+		args = append(args, *accountId)
+	}
+	query += " order by n.name"
+
+	var names []*NameWithOwnerAndShareToken
+	if err := trx.Select(&names, query, args...); err != nil {
+		return nil, errors.Wrap(err, "error finding names with owners for namespace")
+	}
+	return names, nil
 }
 
 func (str *Store) FindNamesForShare(shareId int, trx *sqlx.Tx) ([]*NameWithNamespace, error) {

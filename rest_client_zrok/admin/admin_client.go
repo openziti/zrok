@@ -125,6 +125,8 @@ type ClientService interface {
 
 	DeleteIdentity(params *DeleteIdentityParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteIdentityOK, error)
 
+	DeleteName(params *DeleteNameParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteNameOK, error)
+
 	DeleteNamespace(params *DeleteNamespaceParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteNamespaceOK, error)
 
 	DeleteOrganization(params *DeleteOrganizationParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteOrganizationOK, error)
@@ -144,6 +146,8 @@ type ClientService interface {
 	ListFrontends(params *ListFrontendsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListFrontendsOK, error)
 
 	ListLimitClasses(params *ListLimitClassesParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListLimitClassesOK, error)
+
+	ListNames(params *ListNamesParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListNamesOK, error)
 
 	ListNamespaceFrontendMappings(params *ListNamespaceFrontendMappingsParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListNamespaceFrontendMappingsOK, error)
 
@@ -789,6 +793,50 @@ func (a *Client) DeleteIdentity(params *DeleteIdentityParams, authInfo runtime.C
 }
 
 /*
+DeleteName delete name API
+*/
+func (a *Client) DeleteName(params *DeleteNameParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteNameOK, error) {
+	// NOTE: parameters are not validated before sending
+	if params == nil {
+		params = NewDeleteNameParams()
+	}
+	op := &runtime.ClientOperation{
+		ID:                 "deleteName",
+		Method:             "DELETE",
+		PathPattern:        "/name/{namespaceToken}/{name}",
+		ProducesMediaTypes: []string{"application/zrok.v1+json"},
+		ConsumesMediaTypes: []string{"application/zrok.v1+json"},
+		Schemes:            []string{"http"},
+		Params:             params,
+		Reader:             &DeleteNameReader{formats: a.formats},
+		AuthInfo:           authInfo,
+		Context:            params.Context,
+		Client:             params.HTTPClient,
+	}
+	for _, opt := range opts {
+		opt(op)
+	}
+	result, err := a.transport.Submit(op)
+	if err != nil {
+		return nil, err
+	}
+
+	// only one success response has to be checked
+	success, ok := result.(*DeleteNameOK)
+	if ok {
+		return success, nil
+	}
+
+	// unexpected success response.
+
+	// no default response is defined.
+	//
+	// safeguard: normally, in the absence of a default response, unknown success responses return an error above: so this is a codegen issue
+	msg := fmt.Sprintf("unexpected success response for deleteName: API contract not enforced by server. Client expected to get an error, but got: %T", result)
+	panic(msg)
+}
+
+/*
 DeleteNamespace delete namespace API
 */
 func (a *Client) DeleteNamespace(params *DeleteNamespaceParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteNamespaceOK, error) {
@@ -1225,6 +1273,50 @@ func (a *Client) ListLimitClasses(params *ListLimitClassesParams, authInfo runti
 	//
 	// safeguard: normally, in the absence of a default response, unknown success responses return an error above: so this is a codegen issue
 	msg := fmt.Sprintf("unexpected success response for listLimitClasses: API contract not enforced by server. Client expected to get an error, but got: %T", result)
+	panic(msg)
+}
+
+/*
+ListNames list names API
+*/
+func (a *Client) ListNames(params *ListNamesParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*ListNamesOK, error) {
+	// NOTE: parameters are not validated before sending
+	if params == nil {
+		params = NewListNamesParams()
+	}
+	op := &runtime.ClientOperation{
+		ID:                 "listNames",
+		Method:             "GET",
+		PathPattern:        "/names/{namespaceToken}",
+		ProducesMediaTypes: []string{"application/zrok.v1+json"},
+		ConsumesMediaTypes: []string{"application/zrok.v1+json"},
+		Schemes:            []string{"http"},
+		Params:             params,
+		Reader:             &ListNamesReader{formats: a.formats},
+		AuthInfo:           authInfo,
+		Context:            params.Context,
+		Client:             params.HTTPClient,
+	}
+	for _, opt := range opts {
+		opt(op)
+	}
+	result, err := a.transport.Submit(op)
+	if err != nil {
+		return nil, err
+	}
+
+	// only one success response has to be checked
+	success, ok := result.(*ListNamesOK)
+	if ok {
+		return success, nil
+	}
+
+	// unexpected success response.
+
+	// no default response is defined.
+	//
+	// safeguard: normally, in the absence of a default response, unknown success responses return an error above: so this is a codegen issue
+	msg := fmt.Sprintf("unexpected success response for listNames: API contract not enforced by server. Client expected to get an error, but got: %T", result)
 	panic(msg)
 }
 

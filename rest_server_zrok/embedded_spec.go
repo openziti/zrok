@@ -2477,6 +2477,131 @@ func init() {
             "key": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "deleteName",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "namespaceToken",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok"
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "404": {
+            "description": "namespace or name not found"
+          },
+          "409": {
+            "description": "name held by a share",
+            "schema": {
+              "$ref": "#/definitions/errorMessage"
+            }
+          },
+          "500": {
+            "description": "internal server error"
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
+    "/names/{namespaceToken}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listNames",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "namespaceToken",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "limit the listing to the account with this email",
+            "name": "email",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "schema": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "required": [
+                  "namespaceToken",
+                  "namespaceName",
+                  "name",
+                  "accountEmail",
+                  "shareToken",
+                  "reserved",
+                  "createdAt"
+                ],
+                "properties": {
+                  "accountEmail": {
+                    "type": "string"
+                  },
+                  "createdAt": {
+                    "type": "integer"
+                  },
+                  "name": {
+                    "type": "string"
+                  },
+                  "namespaceName": {
+                    "type": "string"
+                  },
+                  "namespaceToken": {
+                    "type": "string"
+                  },
+                  "reserved": {
+                    "type": "boolean"
+                  },
+                  "shareToken": {
+                    "description": "empty when no live share holds the name",
+                    "type": "string"
+                  }
+                }
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "404": {
+            "description": "namespace or account not found"
+          },
+          "500": {
+            "description": "internal server error"
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
       }
     },
     "/namespace": {
@@ -7213,6 +7338,98 @@ func init() {
             "key": []
           }
         ]
+      },
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "deleteName",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "namespaceToken",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "name": "name",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok"
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "404": {
+            "description": "namespace or name not found"
+          },
+          "409": {
+            "description": "name held by a share",
+            "schema": {
+              "$ref": "#/definitions/errorMessage"
+            }
+          },
+          "500": {
+            "description": "internal server error"
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
+    "/names/{namespaceToken}": {
+      "get": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "listNames",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "namespaceToken",
+            "in": "path",
+            "required": true
+          },
+          {
+            "type": "string",
+            "description": "limit the listing to the account with this email",
+            "name": "email",
+            "in": "query"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "ok",
+            "schema": {
+              "type": "array",
+              "items": {
+                "$ref": "#/definitions/ListNamesOKBodyItems0"
+              }
+            }
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "404": {
+            "description": "namespace or account not found"
+          },
+          "500": {
+            "description": "internal server error"
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
       }
     },
     "/namespace": {
@@ -9037,6 +9254,42 @@ func init() {
           "type": "string"
         },
         "zId": {
+          "type": "string"
+        }
+      }
+    },
+    "ListNamesOKBodyItems0": {
+      "type": "object",
+      "required": [
+        "namespaceToken",
+        "namespaceName",
+        "name",
+        "accountEmail",
+        "shareToken",
+        "reserved",
+        "createdAt"
+      ],
+      "properties": {
+        "accountEmail": {
+          "type": "string"
+        },
+        "createdAt": {
+          "type": "integer"
+        },
+        "name": {
+          "type": "string"
+        },
+        "namespaceName": {
+          "type": "string"
+        },
+        "namespaceToken": {
+          "type": "string"
+        },
+        "reserved": {
+          "type": "boolean"
+        },
+        "shareToken": {
+          "description": "empty when no live share holds the name",
           "type": "string"
         }
       }

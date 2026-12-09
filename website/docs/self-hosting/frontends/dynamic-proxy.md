@@ -585,14 +585,25 @@ zrok2 admin create namespace private "Private Shares"
 For closed namespaces, grant users access by email:
 
 ```bash
-zrok2 admin add namespaceGrant <namespaceToken> user@example.com
+zrok2 admin create namespace-grant <namespaceToken> user@example.com
 ```
 
 Remove grants with:
 
 ```bash
-zrok2 admin remove namespaceGrant <namespaceToken> user@example.com
+zrok2 admin delete namespace-grant <namespaceToken> user@example.com
 ```
+
+Removing a grant on a closed namespace stops the account from creating names or starting shares there. Its reserved names stay assigned, and any running shares keep serving until they end.
+
+List the account's names and the shares holding them, then delete each name you want to release:
+
+```bash
+zrok2 admin list names <namespaceToken> user@example.com
+zrok2 admin delete name <namespaceToken> <name>
+```
+
+If a share still holds a name, the delete reports its token. Delete the name again after the owner ends the share.
 
 ### Setting default namespace
 
