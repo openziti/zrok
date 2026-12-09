@@ -399,3 +399,56 @@ func (str *Store) DeleteShareNameMappingsForNames(ids []int, trx *sqlx.Tx) (int6
 func (str *Store) DeleteUnmappedAllocatedNames(ids []int, trx *sqlx.Tx) (int64, error) {
 	return str.deleteNamesWhere("not deleted and not reserved and not exists (select 1 from share_name_mappings snm where snm.name_id = names.id and not snm.deleted)", ids, trx)
 }
+
+// a live name whose namespace is deleted and that no live mapping ties to a live share.
+const namesOfDeletedNamespacesWhere = `where not n.deleted
+	  and exists (select 1 from namespaces dns where dns.id = n.namespace_id and dns.deleted)
+	  and not exists (select 1 from share_name_mappings snm join shares s on snm.share_id = s.id
+	                  where snm.name_id = n.id and not snm.deleted and not s.deleted)`
+
+// a live name whose namespace is deleted and that a live mapping ties to a live share.
+const heldNamesOfDeletedNamespacesWhere = `where not n.deleted
+	  and exists (select 1 from namespaces dns where dns.id = n.namespace_id and dns.deleted)
+	  and exists (select 1 from share_name_mappings snm join shares s on snm.share_id = s.id
+	              where snm.name_id = n.id and not snm.deleted and not s.deleted)`
+
+// CountNamesOfDeletedNamespaces counts the live names of deleted namespaces that no live share holds.
+func (str *Store) CountNamesOfDeletedNamespaces(trx *sqlx.Tx) (int, error) {
+	return str.countNames(namesOfDeletedNamespacesWhere, "names of deleted namespaces", trx)
+}
+
+// FindNamesOfDeletedNamespaces lists, lowest id first, up to limit live names of deleted namespaces that no
+// live share holds.
+func (str *Store) FindNamesOfDeletedNamespaces(limit int, trx *sqlx.Tx) ([]*NameRepairDetail, error) {
+	return str.findNameRepairDetails(nameRepairDetailSelect+namesOfDeletedNamespacesWhere+" order by n.id limit $1", "names of deleted namespaces", limit, trx)
+}
+
+// HeldNameRepairDetail is a live name of a deleted namespace that a live share still holds, with the
+// share's token.
+type HeldNameRepairDetail struct {
+	NameRepairDetail
+	ShareToken string `db:"share_token"`
+}
+
+// CountHeldNamesOfDeletedNamespaces counts the live names of deleted namespaces that a live share holds.
+func (str *Store) CountHeldNamesOfDeletedNamespaces(trx *sqlx.Tx) (int, error) {
+	return str.countNames(heldNamesOfDeletedNamespacesWhere, "held names of deleted namespaces", trx)
+}
+
+// FindHeldNamesOfDeletedNamespaces lists, lowest id first, up to limit live names of deleted namespaces that
+// a live share holds, each with the holding share's token. a name has at most one live mapping, so each
+// comes back once.
+func (str *Store) FindHeldNamesOfDeletedNamespaces(limit int, trx *sqlx.Tx) ([]*HeldNameRepairDetail, error) {
+	sql := `select n.id, n.name, n.reserved, n.account_id, ns.token as namespace_token, s.token as share_token
+	        from names n
+	        join namespaces ns on n.namespace_id = ns.id
+	        join share_name_mappings snm on snm.name_id = n.id and not snm.deleted
+	        join shares s on snm.share_id = s.id and not s.deleted
+	        where not n.deleted and ns.deleted
+	        order by n.id limit $1`
+	var names []*HeldNameRepairDetail
+	if err := trx.Select(&names, sql, limit); err != nil {
+		return nil, errors.Wrap(err, "error finding held names of deleted namespaces")
+	}
+	return names, nil
+}

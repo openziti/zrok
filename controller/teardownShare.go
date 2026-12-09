@@ -34,17 +34,17 @@ func teardownShare(shr *store.Share, trx *sqlx.Tx, ziti *automation.ZitiAutomati
 // the frontend mappings it deleted.
 func releaseShareFromStore(shr *store.Share, trx *sqlx.Tx) ([]pendingMappingUpdate, error) {
 	// release the share's names: auto-allocated names are deleted with their mappings, reserved names
-	// survive
+	// survive, except in a deleted namespace, where a name has nowhere to be used again
 	details, err := str.FindShareNameCleanupDetailsByShareId(shr.Id, trx)
 	if err != nil {
 		return nil, errors.Wrapf(err, "error finding share name mappings for share '%v'", shr.Token)
 	}
 	for _, detail := range details {
-		if !detail.Reserved && !detail.NameDeleted {
+		if (!detail.Reserved || detail.NamespaceDeleted) && !detail.NameDeleted {
 			if err := str.DeleteName(detail.NameId, trx); err != nil {
-				return nil, errors.Wrapf(err, "error deleting allocated name '%v' for share '%v'", detail.Name, shr.Token)
+				return nil, errors.Wrapf(err, "error deleting name '%v' for share '%v'", detail.Name, shr.Token)
 			}
-			dl.Debugf("deleted allocated name '%v' for share '%v'", detail.Name, shr.Token)
+			dl.Debugf("deleted name '%v' for share '%v'", detail.Name, shr.Token)
 		}
 		if err := str.DeleteShareNameMapping(detail.MappingId, trx); err != nil {
 			return nil, errors.Wrapf(err, "error deleting share name mapping '%v' for share '%v'", detail.MappingId, shr.Token)

@@ -2687,6 +2687,12 @@ func init() {
           "404": {
             "description": "not found"
           },
+          "409": {
+            "description": "shares running on the namespace",
+            "schema": {
+              "$ref": "#/definitions/errorMessage"
+            }
+          },
           "500": {
             "description": "internal server error"
           }
@@ -7561,6 +7567,12 @@ func init() {
           },
           "404": {
             "description": "not found"
+          },
+          "409": {
+            "description": "shares running on the namespace",
+            "schema": {
+              "$ref": "#/definitions/errorMessage"
+            }
           },
           "500": {
             "description": "internal server error"

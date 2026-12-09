@@ -6,6 +6,8 @@ import (
 	"net/http"
 
 	"github.com/go-openapi/runtime"
+
+	"github.com/openziti/zrok/v2/rest_model_zrok"
 )
 
 // DeleteNamespaceOKCode is the HTTP code returned for type DeleteNamespaceOK
@@ -81,6 +83,49 @@ func (o *DeleteNamespaceNotFound) WriteResponse(rw http.ResponseWriter, producer
 	rw.Header().Del(runtime.HeaderContentType) // Remove Content-Type on empty responses
 
 	rw.WriteHeader(404)
+}
+
+// DeleteNamespaceConflictCode is the HTTP code returned for type DeleteNamespaceConflict
+const DeleteNamespaceConflictCode int = 409
+
+/*
+DeleteNamespaceConflict shares running on the namespace
+
+swagger:response deleteNamespaceConflict
+*/
+type DeleteNamespaceConflict struct {
+
+	/*
+	  In: Body
+	*/
+	Payload rest_model_zrok.ErrorMessage `json:"body,omitempty"`
+}
+
+// NewDeleteNamespaceConflict creates DeleteNamespaceConflict with default headers values
+func NewDeleteNamespaceConflict() *DeleteNamespaceConflict {
+
+	return &DeleteNamespaceConflict{}
+}
+
+// WithPayload adds the payload to the delete namespace conflict response
+func (o *DeleteNamespaceConflict) WithPayload(payload rest_model_zrok.ErrorMessage) *DeleteNamespaceConflict {
+	o.Payload = payload
+	return o
+}
+
+// SetPayload sets the payload to the delete namespace conflict response
+func (o *DeleteNamespaceConflict) SetPayload(payload rest_model_zrok.ErrorMessage) {
+	o.Payload = payload
+}
+
+// WriteResponse to the client
+func (o *DeleteNamespaceConflict) WriteResponse(rw http.ResponseWriter, producer runtime.Producer) {
+
+	rw.WriteHeader(409)
+	payload := o.Payload
+	if err := producer.Produce(rw, payload); err != nil {
+		panic(err) // let the recovery middleware deal with this
+	}
 }
 
 // DeleteNamespaceInternalServerErrorCode is the HTTP code returned for type DeleteNamespaceInternalServerError

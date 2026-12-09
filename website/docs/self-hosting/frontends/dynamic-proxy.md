@@ -611,6 +611,8 @@ zrok2 admin delete share <shareToken>
 
 Deleting a share does not stop the account from creating it again. Remove the grant first so the account cannot recreate the share.
 
+A namespace is deleted with `zrok2 admin delete namespace <namespaceToken>` only when no share is running on it; the delete names the running shares, and also releases the namespace's names, grants and frontend mappings.
+
 ### Setting default namespace
 
 Users can set their default namespace to avoid specifying it on every command:

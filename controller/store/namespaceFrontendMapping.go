@@ -128,3 +128,76 @@ func (str *Store) DeleteNamespaceFrontendMapping(nsId, feId int, trx *sqlx.Tx) e
 	}
 	return nil
 }
+
+// DeleteNamespaceFrontendMappingsForNamespace soft-deletes every live frontend mapping of the namespace and
+// returns how many it deleted.
+func (str *Store) DeleteNamespaceFrontendMappingsForNamespace(namespaceId int, trx *sqlx.Tx) (int64, error) {
+	res, err := trx.Exec("update namespace_frontend_mappings set updated_at = current_timestamp, deleted = true where namespace_id = $1 and not deleted", namespaceId)
+	if err != nil {
+		return 0, errors.Wrap(err, "error executing namespace frontend mappings delete for namespace statement")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "error reading namespace frontend mappings deleted for namespace")
+	}
+	return n, nil
+}
+
+// NamespaceFrontendMappingRepairDetail is a live frontend mapping of a deleted namespace, found by the store
+// repair sweep.
+type NamespaceFrontendMappingRepairDetail struct {
+	Id             int    `db:"id"`
+	NamespaceToken string `db:"namespace_token"`
+	FrontendToken  string `db:"frontend_token"`
+	IsDefault      bool   `db:"is_default"`
+}
+
+// a live namespace frontend mapping whose namespace is deleted.
+const namespaceFrontendMappingsOfDeletedNamespacesWhere = `where not nfm.deleted
+	  and exists (select 1 from namespaces dns where dns.id = nfm.namespace_id and dns.deleted)`
+
+// CountNamespaceFrontendMappingsOfDeletedNamespaces counts the live frontend mappings whose namespace is
+// deleted.
+func (str *Store) CountNamespaceFrontendMappingsOfDeletedNamespaces(trx *sqlx.Tx) (int, error) {
+	var count int
+	if err := trx.QueryRow("select count(*) from namespace_frontend_mappings nfm " + namespaceFrontendMappingsOfDeletedNamespacesWhere).Scan(&count); err != nil {
+		return 0, errors.Wrap(err, "error counting frontend mappings of deleted namespaces")
+	}
+	return count, nil
+}
+
+// FindNamespaceFrontendMappingsOfDeletedNamespaces lists, lowest id first, up to limit live frontend
+// mappings whose namespace is deleted.
+func (str *Store) FindNamespaceFrontendMappingsOfDeletedNamespaces(limit int, trx *sqlx.Tx) ([]*NamespaceFrontendMappingRepairDetail, error) {
+	sql := `select nfm.id, ns.token as namespace_token, f.token as frontend_token, nfm.is_default
+	        from namespace_frontend_mappings nfm
+	        join namespaces ns on nfm.namespace_id = ns.id
+	        join frontends f on nfm.frontend_id = f.id
+	        ` + namespaceFrontendMappingsOfDeletedNamespacesWhere + ` order by nfm.id limit $1`
+	var mappings []*NamespaceFrontendMappingRepairDetail
+	if err := trx.Select(&mappings, sql, limit); err != nil {
+		return nil, errors.Wrap(err, "error finding frontend mappings of deleted namespaces")
+	}
+	return mappings, nil
+}
+
+// DeleteNamespaceFrontendMappings soft-deletes the live namespace frontend mappings among ids and returns
+// how many it deleted.
+func (str *Store) DeleteNamespaceFrontendMappings(ids []int, trx *sqlx.Tx) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	query, args, err := sqlx.In("update namespace_frontend_mappings set updated_at = current_timestamp, deleted = true where id in (?) and not deleted", ids)
+	if err != nil {
+		return 0, errors.Wrap(err, "error building namespace frontend mappings delete statement")
+	}
+	res, err := trx.Exec(trx.Rebind(query), args...)
+	if err != nil {
+		return 0, errors.Wrap(err, "error executing namespace frontend mappings delete statement")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "error reading namespace frontend mappings deleted")
+	}
+	return n, nil
+}

@@ -56,3 +56,19 @@ What the owner's side does is what it does when the owner runs `zrok2 delete sha
 - The frontend answers 502 for the first seconds and then 404, the not-found page that asks whether `zrok2 share` is running.
 
 It evicts and does not ban. An account that may still use the namespace can create the share again. To keep an account off a closed namespace, remove its grant first; the recreate is then refused with the 409 above. The cleanup for a revoked account that keeps a share up is: remove the grant, list its names, delete the share that holds one, delete the names.
+
+## Deleting a namespace
+
+`zrok2 admin delete namespace <token>` deletes a namespace only when no share is running on it. `deleteNamespaceHandler` (`controller/deleteNamespace.go`) reads the namespace's live names and asks `healSeveredName` of each, collecting every conflict, a name a live share holds, and every unbind. A name whose share is gone is healed on the way, as the account's own name delete would heal it.
+
+If any name is held, the delete answers 409 and commits nothing, so the heals made on the way roll back too. The message names the namespace, says how many of its names running shares hold, lists the first ten in name order with their share tokens, counts the rest, and ends with the remedy: `namespace '<token>' has running shares on '<n>' of its names: '<name>' (share '<shareToken>'), ..., and '<m>' more; run 'zrok2 admin delete share <shareToken>' for each, then delete the namespace`. The command exits 2 with that message. This is stricter than removing a grant on purpose: a grant can be given back, but a deleted namespace cannot be managed at all, and its domain can be handed to a new namespace while old shares still answer on it.
+
+When nothing is running, the same transaction soft-deletes the namespace's names, reserved or not, its live grants, its live frontend mappings, and the namespace, then publishes the unbinds after its commit. The names go before the frontend mappings because `healSeveredName` finds the namespace's dynamic frontends through those mappings. The owners' reserved-name allowance comes back with the names. A new namespace can take the same token and name, and become the default for the same frontend, because the unique indexes on `namespaces` and `uk_default_namespace_frontend` count only live rows.
+
+The pass is one transaction and linear in the namespace's names: one heal per name, each a handful of queries. It is not batched; a namespace with very many names is a long transaction, and it holds every row it touches until it commits.
+
+The answers follow the admin operations around it: 401 to a caller who is not an admin, 404 for a namespace that does not exist, 409 for a namespace a share is running on, and 500 for any other failure. The log line for a delete names the namespace and how many names, grants and frontend mappings went with it, and no admin.
+
+`healSeveredName` counts a frontend mapping that has no share row at all as a live holder. Such a name blocks the namespace delete, and the 409 names a token that `zrok2 admin delete share` answers 404 for. That row is `zrok2 admin repair-store`'s to remove (condition 3 in `repair-store.md`); run it, then delete the namespace again.
+
+A share can still outlive its namespace: one left running by a namespace delete from before this refusal, or one whose create raced the delete. When that share ends, `releaseShareFromStore` deletes its names with it, reserved or not, because a name in a deleted namespace has nowhere to be used again (see `share-teardown.md`). What earlier namespace deletes left behind, names no running share holds, grants and frontend mappings, is released by `zrok2 admin repair-store`, which lists and leaves the names running shares still hold (see `repair-store.md`).
