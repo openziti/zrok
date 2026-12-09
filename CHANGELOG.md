@@ -16,6 +16,8 @@ CHANGE: `zrok2 admin repair-store` also releases what a namespace deleted by an 
 
 CHANGE: When the zrok controller answers 401, the CLI now advises checking the authentication token rather than the account token, because the admin commands authenticate with `ZROK2_ADMIN_TOKEN` and not an account token.
 
+CHANGE: Updated the npm dependencies of the web console (`ui`) and the agent console (`agent/agentUi`) to clear every advisory `npm audit` reported against them. Two of the updated packages ship in the web console: `dompurify` (3.4.16 to 3.5.1) and `react-router` (7.18.4 to 7.18.7). The rest are build and lint tooling (`vite`, `typescript-eslint`, `cross-spawn`, `minimatch` and their dependencies), which is not part of a release. The agent console ships none of the affected packages.
+
 ## v2.0.11
 
 FIX: The metrics bridge with a file source could skip usage events, or pass on a partial event that was then discarded, when it read the file while OpenZiti was writing to it. Some usage consequently went unrecorded. The file source now delivers each event once, when its line is complete.
