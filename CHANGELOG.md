@@ -2,6 +2,24 @@
 
 ## Unreleased
 
+## v2.0.12
+
+CHANGE: **`zrok2 admin delete namespace` now refuses, naming the shares, while any share is running on a name in the namespace**, and when it succeeds it also releases the namespace's names, access grants and frontend mappings. Before, it removed only the namespace: shares on it were left running, its names stayed counted against their owners where nobody could see or delete them, and a frontend whose default namespace had been deleted could not be given a new default. End the running shares with `zrok2 admin delete share` first.
+
+FIX: An account could keep creating public shares in a closed namespace after its access was removed, by naming a share name it had reserved earlier. The same was true of a name reserved while a namespace was open, once the namespace was closed. Share creation now requires access to the namespace for every name, whether the request names it or the service allocates it, and answers 409 otherwise. Operators: after upgrading, an account that holds names in a closed namespace without a grant can no longer share on them; use `zrok2 admin create namespace-grant` for the accounts that should keep access. Removing a grant still does not end a share that is already running.
+
+FIX: An account whose access to a closed namespace had been removed still saw that namespace in `zrok2 list namespaces`, and its names there in `zrok2 list names` and the overview. These listings now leave it out.
+
+FEATURE: `zrok2 admin list names <namespaceToken> [<accountEmail>]` lists the names in a namespace with their owners and the shares holding them. `zrok2 admin delete name <namespaceToken> <name>` deletes any account's name once it is free. Together they let an operator release the names left behind by an account whose access to a closed namespace was removed. The operations are `GET /names/{namespaceToken}` and `DELETE /name/{namespaceToken}/{name}` in the admin API.
+
+FEATURE: `zrok2 admin delete share <shareToken>` ends any account's share, as `zrok2 delete share` does for the account's own. It does not stop the account from creating the share again; to keep an account off a closed namespace, remove its grant first. The operation is `DELETE /unshare/{shareToken}` in the admin API.
+
+CHANGE: `zrok2 admin repair-store` also releases what a namespace deleted by an earlier version left behind: its names that no running share holds, its access grants and its frontend mappings. A name that a running share still holds is listed and left, and is released when that share ends.
+
+CHANGE: When the zrok controller answers 401, the CLI now advises checking the authentication token rather than the account token, because the admin commands authenticate with `ZROK2_ADMIN_TOKEN` and not an account token.
+
+CHANGE: Updated the npm dependencies of the web console (`ui`) and the agent console (`agent/agentUi`) to clear every advisory `npm audit` reported against them. Two of the updated packages ship in the web console: `dompurify` (3.4.16 to 3.5.1) and `react-router` (7.18.4 to 7.18.7). The rest are build and lint tooling (`vite`, `typescript-eslint`, `cross-spawn`, `minimatch` and their dependencies), which is not part of a release. The agent console ships none of the affected packages.
+
 ## v2.0.11
 
 FIX: The metrics bridge with a file source could skip usage events, or pass on a partial event that was then discarded, when it read the file while OpenZiti was writing to it. Some usage consequently went unrecorded. The file source now delivers each event once, when its line is complete.

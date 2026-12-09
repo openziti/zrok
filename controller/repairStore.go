@@ -59,10 +59,12 @@ type repairStoreCondition struct {
 
 // repairStoreConditions lists the conditions in repair order. the stranded environments and shares come
 // first, since releasing a share's store rows repairs much of what the later conditions would find; then
-// access frontends of deleted shares, names of deleted accounts and unmapped allocated names. then the
+// access frontends of deleted shares, names of deleted accounts, what a deleted namespace left (its names
+// that no live share holds, its grants and its frontend mappings) and unmapped allocated names. then the
 // share name mappings: reserved names first, so the names users chose are freed first if a run is
 // interrupted, then auto-allocated names with the names themselves, then mappings to deleted names, then
-// frontend mappings.
+// frontend mappings. the names of deleted namespaces that a live share holds are not a condition: the
+// survey reports them, and they are released when their share ends.
 func repairStoreConditions() []*repairStoreCondition {
 	return []*repairStoreCondition{
 		{
@@ -168,6 +170,85 @@ func repairStoreConditions() []*repairStoreCondition {
 					return 0, 0, nil, err
 				}
 				n, err := str.DeleteNames(ids, trx)
+				return int(n), 0, nil, err
+			},
+		},
+		{
+			name:  "names of deleted namespaces",
+			scope: "namespace",
+			count: str.CountNamesOfDeletedNamespaces,
+			find: func(limit int, trx *sqlx.Tx) ([]*repairStoreRow, error) {
+				return repairStoreNameRows(str.FindNamesOfDeletedNamespaces(limit, trx))
+			},
+			repair: func(limit int, trx *sqlx.Tx) (int, int, []string, error) {
+				ids, err := repairStoreNameIds(str.FindNamesOfDeletedNamespaces(limit, trx))
+				if err != nil {
+					return 0, 0, nil, err
+				}
+				if _, err := str.DeleteShareNameMappingsForNames(ids, trx); err != nil {
+					return 0, 0, nil, err
+				}
+				n, err := str.DeleteNames(ids, trx)
+				return int(n), 0, nil, err
+			},
+		},
+		{
+			name:  "grants of deleted namespaces",
+			scope: "namespace",
+			count: str.CountGrantsOfDeletedNamespaces,
+			find: func(limit int, trx *sqlx.Tx) ([]*repairStoreRow, error) {
+				grants, err := str.FindGrantsOfDeletedNamespaces(limit, trx)
+				if err != nil {
+					return nil, err
+				}
+				rows := make([]*repairStoreRow, 0, len(grants))
+				for _, g := range grants {
+					rows = append(rows, &repairStoreRow{kind: "grant", id: int64(g.Id), scope: g.NamespaceToken, owner: repairStoreOwner("account", &g.AccountId)})
+				}
+				return rows, nil
+			},
+			repair: func(limit int, trx *sqlx.Tx) (int, int, []string, error) {
+				grants, err := str.FindGrantsOfDeletedNamespaces(limit, trx)
+				if err != nil {
+					return 0, 0, nil, err
+				}
+				ids := make([]int, 0, len(grants))
+				for _, g := range grants {
+					ids = append(ids, g.Id)
+				}
+				n, err := str.DeleteNamespaceGrants(ids, trx)
+				return int(n), 0, nil, err
+			},
+		},
+		{
+			name:  "frontend mappings of deleted namespaces",
+			scope: "namespace",
+			count: str.CountNamespaceFrontendMappingsOfDeletedNamespaces,
+			find: func(limit int, trx *sqlx.Tx) ([]*repairStoreRow, error) {
+				nfms, err := str.FindNamespaceFrontendMappingsOfDeletedNamespaces(limit, trx)
+				if err != nil {
+					return nil, err
+				}
+				rows := make([]*repairStoreRow, 0, len(nfms))
+				for _, nfm := range nfms {
+					owner := fmt.Sprintf("frontend '%s'", nfm.FrontendToken)
+					if nfm.IsDefault {
+						owner += " (default)"
+					}
+					rows = append(rows, &repairStoreRow{kind: "namespace mapping", id: int64(nfm.Id), scope: nfm.NamespaceToken, owner: owner})
+				}
+				return rows, nil
+			},
+			repair: func(limit int, trx *sqlx.Tx) (int, int, []string, error) {
+				nfms, err := str.FindNamespaceFrontendMappingsOfDeletedNamespaces(limit, trx)
+				if err != nil {
+					return 0, 0, nil, err
+				}
+				ids := make([]int, 0, len(nfms))
+				for _, nfm := range nfms {
+					ids = append(ids, nfm.Id)
+				}
+				n, err := str.DeleteNamespaceFrontendMappings(ids, trx)
 				return int(n), 0, nil, err
 			},
 		},
@@ -324,10 +405,14 @@ func repairStoreMappings(trx *sqlx.Tx, release bool) func([]*store.ShareNameMapp
 }
 
 type repairStoreReport struct {
-	apply         bool
-	batch         int
-	conditions    []*repairStoreCondition
-	releasable    int
+	apply      bool
+	batch      int
+	conditions []*repairStoreCondition
+	releasable int
+	// held and heldSample are the live names of deleted namespaces that a live share still holds. they are
+	// reported and left: the sweep does not end running shares.
+	held          int
+	heldSample    []*repairStoreRow
 	released      int
 	batches       int
 	failedBatches int
@@ -335,8 +420,10 @@ type repairStoreReport struct {
 
 // RepairStore reports, and with opts.Apply repairs, the store rows a teardown would have released had it
 // run: stranded environments and shares, access frontends of deleted shares, names of deleted accounts,
-// unmapped allocated names, and share name and frontend mappings of deleted shares and names. it touches
-// the store only: no ziti calls and no frontend notifications.
+// the names, grants and frontend mappings a deleted namespace left, unmapped allocated names, and share
+// name and frontend mappings of deleted shares and names. it reports, and leaves, the names of deleted
+// namespaces that running shares hold. it touches the store only: no ziti calls and no frontend
+// notifications.
 func RepairStore(inCfg *zrok_config.Config, opts RepairStoreOptions) error {
 	cfg = inCfg
 	if v, err := openAdminStore(cfg.Store); err == nil {
@@ -391,6 +478,17 @@ func repairStoreSurvey(opts RepairStoreOptions) (*repairStoreReport, error) {
 		return nil, errors.Wrap(err, "error counting releasable names")
 	}
 	dl.Infof("found '%d' allocated names to release", rpt.releasable)
+	if rpt.held, err = str.CountHeldNamesOfDeletedNamespaces(trx); err != nil {
+		return nil, errors.Wrap(err, "error counting held names of deleted namespaces")
+	}
+	held, err := str.FindHeldNamesOfDeletedNamespaces(repairStoreSampleSize, trx)
+	if err != nil {
+		return nil, errors.Wrap(err, "error sampling held names of deleted namespaces")
+	}
+	for _, n := range held {
+		rpt.heldSample = append(rpt.heldSample, &repairStoreRow{kind: "name", id: int64(n.Id), name: n.Name, scope: n.NamespaceToken, shareToken: n.ShareToken, owner: repairStoreOwner("account", &n.AccountId)})
+	}
+	dl.Infof("found '%d' names of deleted namespaces held by running shares, left", rpt.held)
 	return rpt, nil
 }
 
@@ -480,6 +578,14 @@ func (rpt *repairStoreReport) print(out io.Writer) {
 	}
 	if !sampled {
 		_, _ = fmt.Fprintf(out, "\nnothing to repair\n")
+	}
+
+	if rpt.held > 0 {
+		_, _ = fmt.Fprintf(out, "\nnames of deleted namespaces held by running shares, left (%d of %d); the sweep does not end running shares,\n", len(rpt.heldSample), rpt.held)
+		_, _ = fmt.Fprintf(out, "and each name is released when its share ends; end one with 'zrok2 admin delete share <shareToken>':\n")
+		for _, row := range rpt.heldSample {
+			_, _ = fmt.Fprintf(out, "  %s\n", row.describe("namespace"))
+		}
 	}
 }
 

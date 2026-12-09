@@ -36,6 +36,7 @@ import type {
   ListFrontendNamespaceMappings200ResponseInner,
   ListFrontends200ResponseInner,
   ListLimitClassesRequest,
+  ListNames200ResponseInner,
   ListNamespaces200ResponseInner,
   ListOrganizationMembers200Response,
   ListOrganizations200Response,
@@ -90,6 +91,8 @@ import {
     ListFrontends200ResponseInnerToJSON,
     ListLimitClassesRequestFromJSON,
     ListLimitClassesRequestToJSON,
+    ListNames200ResponseInnerFromJSON,
+    ListNames200ResponseInnerToJSON,
     ListNamespaces200ResponseInnerFromJSON,
     ListNamespaces200ResponseInnerToJSON,
     ListOrganizationMembers200ResponseFromJSON,
@@ -168,12 +171,21 @@ export interface DeleteIdentityOperationRequest {
     body?: DeleteIdentityRequest;
 }
 
+export interface DeleteNameRequest {
+    namespaceToken: string;
+    name: string;
+}
+
 export interface DeleteNamespaceRequest {
     body?: CreateNamespace201Response;
 }
 
 export interface DeleteOrganizationRequest {
     body?: CreateOrganization201Response;
+}
+
+export interface DeleteShareRequest {
+    shareToken: string;
 }
 
 export interface GetNameRequest {
@@ -203,6 +215,11 @@ export interface ListFrontendNamespaceMappingsRequest {
 
 export interface ListLimitClassesOperationRequest {
     body?: ListLimitClassesRequest;
+}
+
+export interface ListNamesRequest {
+    namespaceToken: string;
+    email?: string;
 }
 
 export interface ListNamespaceFrontendMappingsRequest {
@@ -719,6 +736,52 @@ export class AdminApi extends runtime.BaseAPI {
 
     /**
      */
+    async deleteNameRaw(requestParameters: DeleteNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        if (requestParameters['namespaceToken'] == null) {
+            throw new runtime.RequiredError(
+                'namespaceToken',
+                'Required parameter "namespaceToken" was null or undefined when calling deleteName().'
+            );
+        }
+
+        if (requestParameters['name'] == null) {
+            throw new runtime.RequiredError(
+                'name',
+                'Required parameter "name" was null or undefined when calling deleteName().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["x-token"] = await this.configuration.apiKey("x-token"); // key authentication
+        }
+
+
+        let urlPath = `/name/{namespaceToken}/{name}`;
+        urlPath = urlPath.replace(`{${"namespaceToken"}}`, encodeURIComponent(String(requestParameters['namespaceToken'])));
+        urlPath = urlPath.replace(`{${"name"}}`, encodeURIComponent(String(requestParameters['name'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'DELETE',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     */
+    async deleteName(requestParameters: DeleteNameRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.deleteNameRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     */
     async deleteNamespaceRaw(requestParameters: DeleteNamespaceRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
         const queryParameters: any = {};
 
@@ -781,6 +844,44 @@ export class AdminApi extends runtime.BaseAPI {
      */
     async deleteOrganization(requestParameters: DeleteOrganizationRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
         await this.deleteOrganizationRaw(requestParameters, initOverrides);
+    }
+
+    /**
+     */
+    async deleteShareRaw(requestParameters: DeleteShareRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<void>> {
+        if (requestParameters['shareToken'] == null) {
+            throw new runtime.RequiredError(
+                'shareToken',
+                'Required parameter "shareToken" was null or undefined when calling deleteShare().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["x-token"] = await this.configuration.apiKey("x-token"); // key authentication
+        }
+
+
+        let urlPath = `/unshare/{shareToken}`;
+        urlPath = urlPath.replace(`{${"shareToken"}}`, encodeURIComponent(String(requestParameters['shareToken'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'DELETE',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.VoidApiResponse(response);
+    }
+
+    /**
+     */
+    async deleteShare(requestParameters: DeleteShareRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<void> {
+        await this.deleteShareRaw(requestParameters, initOverrides);
     }
 
     /**
@@ -1073,6 +1174,49 @@ export class AdminApi extends runtime.BaseAPI {
      */
     async listLimitClasses(requestParameters: ListLimitClassesOperationRequest = {}, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<LimitClass>> {
         const response = await this.listLimitClassesRaw(requestParameters, initOverrides);
+        return await response.value();
+    }
+
+    /**
+     */
+    async listNamesRaw(requestParameters: ListNamesRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<runtime.ApiResponse<Array<ListNames200ResponseInner>>> {
+        if (requestParameters['namespaceToken'] == null) {
+            throw new runtime.RequiredError(
+                'namespaceToken',
+                'Required parameter "namespaceToken" was null or undefined when calling listNames().'
+            );
+        }
+
+        const queryParameters: any = {};
+
+        if (requestParameters['email'] != null) {
+            queryParameters['email'] = requestParameters['email'];
+        }
+
+        const headerParameters: runtime.HTTPHeaders = {};
+
+        if (this.configuration && this.configuration.apiKey) {
+            headerParameters["x-token"] = await this.configuration.apiKey("x-token"); // key authentication
+        }
+
+
+        let urlPath = `/names/{namespaceToken}`;
+        urlPath = urlPath.replace(`{${"namespaceToken"}}`, encodeURIComponent(String(requestParameters['namespaceToken'])));
+
+        const response = await this.request({
+            path: urlPath,
+            method: 'GET',
+            headers: headerParameters,
+            query: queryParameters,
+        }, initOverrides);
+
+        return new runtime.JSONApiResponse(response, (jsonValue) => jsonValue.map(ListNames200ResponseInnerFromJSON));
+    }
+
+    /**
+     */
+    async listNames(requestParameters: ListNamesRequest, initOverrides?: RequestInit | runtime.InitOverrideFunction): Promise<Array<ListNames200ResponseInner>> {
+        const response = await this.listNamesRaw(requestParameters, initOverrides);
         return await response.value();
     }
 

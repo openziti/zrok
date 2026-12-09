@@ -178,6 +178,13 @@ func NewZrokAPI(spec *loads.Document) *ZrokAPI {
 			return middleware.NotImplemented("operation admin.DeleteIdentity has not yet been implemented")
 		}),
 
+		AdminDeleteNameHandler: admin.DeleteNameHandlerFunc(func(params admin.DeleteNameParams, principal *rest_model_zrok.Principal) middleware.Responder {
+			_ = params
+			_ = principal
+
+			return middleware.NotImplemented("operation admin.DeleteName has not yet been implemented")
+		}),
+
 		AdminDeleteNamespaceHandler: admin.DeleteNamespaceHandlerFunc(func(params admin.DeleteNamespaceParams, principal *rest_model_zrok.Principal) middleware.Responder {
 			_ = params
 			_ = principal
@@ -190,6 +197,13 @@ func NewZrokAPI(spec *loads.Document) *ZrokAPI {
 			_ = principal
 
 			return middleware.NotImplemented("operation admin.DeleteOrganization has not yet been implemented")
+		}),
+
+		AdminDeleteShareHandler: admin.DeleteShareHandlerFunc(func(params admin.DeleteShareParams, principal *rest_model_zrok.Principal) middleware.Responder {
+			_ = params
+			_ = principal
+
+			return middleware.NotImplemented("operation admin.DeleteShare has not yet been implemented")
 		}),
 
 		ShareDeleteShareNameHandler: share.DeleteShareNameHandlerFunc(func(params share.DeleteShareNameParams, principal *rest_model_zrok.Principal) middleware.Responder {
@@ -364,6 +378,13 @@ func NewZrokAPI(spec *loads.Document) *ZrokAPI {
 			_ = principal
 
 			return middleware.NotImplemented("operation metadata.ListMemberships has not yet been implemented")
+		}),
+
+		AdminListNamesHandler: admin.ListNamesHandlerFunc(func(params admin.ListNamesParams, principal *rest_model_zrok.Principal) middleware.Responder {
+			_ = params
+			_ = principal
+
+			return middleware.NotImplemented("operation admin.ListNames has not yet been implemented")
 		}),
 
 		ShareListNamesForNamespaceHandler: share.ListNamesForNamespaceHandlerFunc(func(params share.ListNamesForNamespaceParams, principal *rest_model_zrok.Principal) middleware.Responder {
@@ -728,10 +749,14 @@ type ZrokAPI struct {
 	AdminDeleteFrontendGrantHandler admin.DeleteFrontendGrantHandler
 	// AdminDeleteIdentityHandler sets the operation handler for the delete identity operation
 	AdminDeleteIdentityHandler admin.DeleteIdentityHandler
+	// AdminDeleteNameHandler sets the operation handler for the delete name operation
+	AdminDeleteNameHandler admin.DeleteNameHandler
 	// AdminDeleteNamespaceHandler sets the operation handler for the delete namespace operation
 	AdminDeleteNamespaceHandler admin.DeleteNamespaceHandler
 	// AdminDeleteOrganizationHandler sets the operation handler for the delete organization operation
 	AdminDeleteOrganizationHandler admin.DeleteOrganizationHandler
+	// AdminDeleteShareHandler sets the operation handler for the delete share operation
+	AdminDeleteShareHandler admin.DeleteShareHandler
 	// ShareDeleteShareNameHandler sets the operation handler for the delete share name operation
 	ShareDeleteShareNameHandler share.DeleteShareNameHandler
 	// EnvironmentDisableHandler sets the operation handler for the disable operation
@@ -782,6 +807,8 @@ type ZrokAPI struct {
 	AdminListLimitClassesHandler admin.ListLimitClassesHandler
 	// MetadataListMembershipsHandler sets the operation handler for the list memberships operation
 	MetadataListMembershipsHandler metadata.ListMembershipsHandler
+	// AdminListNamesHandler sets the operation handler for the list names operation
+	AdminListNamesHandler admin.ListNamesHandler
 	// ShareListNamesForNamespaceHandler sets the operation handler for the list names for namespace operation
 	ShareListNamesForNamespaceHandler share.ListNamesForNamespaceHandler
 	// AdminListNamespaceFrontendMappingsHandler sets the operation handler for the list namespace frontend mappings operation
@@ -1000,11 +1027,17 @@ func (o *ZrokAPI) Validate() error {
 	if o.AdminDeleteIdentityHandler == nil {
 		unregistered = append(unregistered, "admin.DeleteIdentityHandler")
 	}
+	if o.AdminDeleteNameHandler == nil {
+		unregistered = append(unregistered, "admin.DeleteNameHandler")
+	}
 	if o.AdminDeleteNamespaceHandler == nil {
 		unregistered = append(unregistered, "admin.DeleteNamespaceHandler")
 	}
 	if o.AdminDeleteOrganizationHandler == nil {
 		unregistered = append(unregistered, "admin.DeleteOrganizationHandler")
+	}
+	if o.AdminDeleteShareHandler == nil {
+		unregistered = append(unregistered, "admin.DeleteShareHandler")
 	}
 	if o.ShareDeleteShareNameHandler == nil {
 		unregistered = append(unregistered, "share.DeleteShareNameHandler")
@@ -1080,6 +1113,9 @@ func (o *ZrokAPI) Validate() error {
 	}
 	if o.MetadataListMembershipsHandler == nil {
 		unregistered = append(unregistered, "metadata.ListMembershipsHandler")
+	}
+	if o.AdminListNamesHandler == nil {
+		unregistered = append(unregistered, "admin.ListNamesHandler")
 	}
 	if o.ShareListNamesForNamespaceHandler == nil {
 		unregistered = append(unregistered, "share.ListNamesForNamespaceHandler")
@@ -1380,11 +1416,19 @@ func (o *ZrokAPI) initHandlerCache() {
 	if o.handlers["DELETE"] == nil {
 		o.handlers["DELETE"] = make(map[string]http.Handler)
 	}
+	o.handlers["DELETE"]["/name/{namespaceToken}/{name}"] = admin.NewDeleteName(o.context, o.AdminDeleteNameHandler)
+	if o.handlers["DELETE"] == nil {
+		o.handlers["DELETE"] = make(map[string]http.Handler)
+	}
 	o.handlers["DELETE"]["/namespace"] = admin.NewDeleteNamespace(o.context, o.AdminDeleteNamespaceHandler)
 	if o.handlers["DELETE"] == nil {
 		o.handlers["DELETE"] = make(map[string]http.Handler)
 	}
 	o.handlers["DELETE"]["/organization"] = admin.NewDeleteOrganization(o.context, o.AdminDeleteOrganizationHandler)
+	if o.handlers["DELETE"] == nil {
+		o.handlers["DELETE"] = make(map[string]http.Handler)
+	}
+	o.handlers["DELETE"]["/unshare/{shareToken}"] = admin.NewDeleteShare(o.context, o.AdminDeleteShareHandler)
 	if o.handlers["DELETE"] == nil {
 		o.handlers["DELETE"] = make(map[string]http.Handler)
 	}
@@ -1485,6 +1529,10 @@ func (o *ZrokAPI) initHandlerCache() {
 		o.handlers["GET"] = make(map[string]http.Handler)
 	}
 	o.handlers["GET"]["/memberships"] = metadata.NewListMemberships(o.context, o.MetadataListMembershipsHandler)
+	if o.handlers["GET"] == nil {
+		o.handlers["GET"] = make(map[string]http.Handler)
+	}
+	o.handlers["GET"]["/names/{namespaceToken}"] = admin.NewListNames(o.context, o.AdminListNamesHandler)
 	if o.handlers["GET"] == nil {
 		o.handlers["GET"] = make(map[string]http.Handler)
 	}

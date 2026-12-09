@@ -270,6 +270,16 @@ func (h *shareHandler) processNameSelections(selections []*rest_model_zrok.NameS
 			return nil, nil, nil, errors.Wrapf(err, "error finding namespace with token '%v'", selection.NamespaceToken)
 		}
 
+		// ask the access rule before looking at the name, so an account without access gets the same answer
+		// whether or not the name exists
+		mayUse, err := accountMayUseNamespace(ns, int(principal.ID), trx)
+		if err != nil {
+			return nil, nil, nil, errors.Wrapf(err, "error checking namespace grant for account '%v' and namespace '%v'", principal.Email, ns.Token)
+		}
+		if !mayUse {
+			return nil, nil, nil, newNameSelectionConflict("account '%v' is not granted access to namespace '%v'", principal.Email, ns.Token)
+		}
+
 		var endpoint string
 		var nameId int
 
@@ -301,17 +311,6 @@ func (h *shareHandler) processNameSelections(selections []*rest_model_zrok.NameS
 			endpoint = util.NameInNamespace(name.Name, ns.Name)
 
 		} else { // no name specified - generate one and create name record
-			// check namespace permissions
-			if !ns.Open {
-				granted, err := str.CheckNamespaceGrant(ns.Id, int(principal.ID), trx)
-				if err != nil {
-					return nil, nil, nil, errors.Wrapf(err, "error checking namespace grant for account '%v' and namespace '%v'", principal.Email, ns.Token)
-				}
-				if !granted {
-					return nil, nil, nil, newNameSelectionConflict("account '%v' is not granted access to namespace '%v'", principal.Email, ns.Token)
-				}
-			}
-
 			// create name record with reserved=false (dynamically allocated)
 			name := &store.Name{
 				NamespaceId: ns.Id,

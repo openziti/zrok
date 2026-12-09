@@ -4,11 +4,16 @@ package admin
 
 import (
 	"context"
+	"encoding/json"
+	stderrors "errors"
 	"fmt"
+	"io"
 
 	"github.com/go-openapi/runtime"
 	"github.com/go-openapi/strfmt"
 	"github.com/go-openapi/swag"
+
+	"github.com/openziti/zrok/v2/rest_model_zrok"
 )
 
 // DeleteNamespaceReader is a Reader for the DeleteNamespace structure.
@@ -33,6 +38,12 @@ func (o *DeleteNamespaceReader) ReadResponse(response runtime.ClientResponse, co
 		return nil, result
 	case 404:
 		result := NewDeleteNamespaceNotFound()
+		if err := result.readResponse(response, consumer, o.formats); err != nil {
+			return nil, err
+		}
+		return nil, result
+	case 409:
+		result := NewDeleteNamespaceConflict()
 		if err := result.readResponse(response, consumer, o.formats); err != nil {
 			return nil, err
 		}
@@ -212,6 +223,74 @@ func (o *DeleteNamespaceNotFound) String() string {
 }
 
 func (o *DeleteNamespaceNotFound) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	return nil
+}
+
+// NewDeleteNamespaceConflict creates a DeleteNamespaceConflict with default headers values
+func NewDeleteNamespaceConflict() *DeleteNamespaceConflict {
+	return &DeleteNamespaceConflict{}
+}
+
+/*
+DeleteNamespaceConflict describes a response with status code 409, with default header values.
+
+shares running on the namespace
+*/
+type DeleteNamespaceConflict struct {
+	Payload rest_model_zrok.ErrorMessage
+}
+
+// IsSuccess returns true when this delete namespace conflict response has a 2xx status code
+func (o *DeleteNamespaceConflict) IsSuccess() bool {
+	return false
+}
+
+// IsRedirect returns true when this delete namespace conflict response has a 3xx status code
+func (o *DeleteNamespaceConflict) IsRedirect() bool {
+	return false
+}
+
+// IsClientError returns true when this delete namespace conflict response has a 4xx status code
+func (o *DeleteNamespaceConflict) IsClientError() bool {
+	return true
+}
+
+// IsServerError returns true when this delete namespace conflict response has a 5xx status code
+func (o *DeleteNamespaceConflict) IsServerError() bool {
+	return false
+}
+
+// IsCode returns true when this delete namespace conflict response a status code equal to that given
+func (o *DeleteNamespaceConflict) IsCode(code int) bool {
+	return code == 409
+}
+
+// Code gets the status code for the delete namespace conflict response
+func (o *DeleteNamespaceConflict) Code() int {
+	return 409
+}
+
+func (o *DeleteNamespaceConflict) Error() string {
+	payload, _ := json.Marshal(o.Payload)
+	return fmt.Sprintf("[DELETE /namespace][%d] deleteNamespaceConflict %s", 409, payload)
+}
+
+func (o *DeleteNamespaceConflict) String() string {
+	payload, _ := json.Marshal(o.Payload)
+	return fmt.Sprintf("[DELETE /namespace][%d] deleteNamespaceConflict %s", 409, payload)
+}
+
+func (o *DeleteNamespaceConflict) GetPayload() rest_model_zrok.ErrorMessage {
+	return o.Payload
+}
+
+func (o *DeleteNamespaceConflict) readResponse(response runtime.ClientResponse, consumer runtime.Consumer, formats strfmt.Registry) error {
+
+	// response payload
+	if err := consumer.Consume(response.Body(), &o.Payload); err != nil && !stderrors.Is(err, io.EOF) {
+		return err
+	}
 
 	return nil
 }

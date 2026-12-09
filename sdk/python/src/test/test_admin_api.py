@@ -110,6 +110,12 @@ class TestAdminApi(unittest.TestCase):
         """
         pass
 
+    def test_delete_name(self) -> None:
+        """Test case for delete_name
+
+        """
+        pass
+
     def test_delete_namespace(self) -> None:
         """Test case for delete_namespace
 
@@ -118,6 +124,12 @@ class TestAdminApi(unittest.TestCase):
 
     def test_delete_organization(self) -> None:
         """Test case for delete_organization
+
+        """
+        pass
+
+    def test_delete_share(self) -> None:
+        """Test case for delete_share
 
         """
         pass
@@ -166,6 +178,12 @@ class TestAdminApi(unittest.TestCase):
 
     def test_list_limit_classes(self) -> None:
         """Test case for list_limit_classes
+
+        """
+        pass
+
+    def test_list_names(self) -> None:
+        """Test case for list_names
 
         """
         pass

@@ -16,11 +16,19 @@ import (
 )
 
 func mustGetAdminAuth() runtime.ClientAuthInfoWriter {
+	auth, err := getAdminAuth()
+	if err != nil {
+		panic(err.Error())
+	}
+	return auth
+}
+
+func getAdminAuth() (runtime.ClientAuthInfoWriter, error) {
 	adminToken := os.Getenv("ZROK2_ADMIN_TOKEN")
 	if adminToken == "" {
-		panic("please set ZROK2_ADMIN_TOKEN to a valid admin token for your zrok instance")
+		return nil, newPermanentError("please set ZROK2_ADMIN_TOKEN to a valid admin token for your zrok instance")
 	}
-	return httptransport.APIKeyAuth("X-TOKEN", "header", adminToken)
+	return httptransport.APIKeyAuth("X-TOKEN", "header", adminToken), nil
 }
 
 func mustGetEnvironmentAuth() (env_core.Root, runtime.ClientAuthInfoWriter) {

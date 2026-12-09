@@ -681,6 +681,10 @@ paths:
           description: unauthorized
         404:
           description: not found
+        409:
+          description: shares running on the namespace
+          schema:
+            $ref: '#/definitions/errorMessage'
         500:
           description: internal server error
   
@@ -873,6 +877,89 @@ paths:
           description: unauthorized
         404:
           description: not found
+        500:
+          description: internal server error
+  
+    delete:
+      tags:
+        - admin
+      security:
+        - key: []
+      operationId: deleteName
+      parameters:
+        - name: namespaceToken
+          in: path
+          type: string
+          required: true
+        - name: name
+          in: path
+          type: string
+          required: true
+      responses:
+        200:
+          description: ok
+        401:
+          description: unauthorized
+        404:
+          description: namespace or name not found
+        409:
+          description: name held by a share
+          schema:
+            $ref: '#/definitions/errorMessage'
+        500:
+          description: internal server error
+  
+  /names/{namespaceToken}:
+    get:
+      tags:
+        - admin
+      security:
+        - key: []
+      operationId: listNames
+      parameters:
+        - name: namespaceToken
+          in: path
+          type: string
+          required: true
+        - name: email
+          in: query
+          type: string
+          description: limit the listing to the account with this email
+      responses:
+        200:
+          description: ok
+          schema:
+            type: array
+            items:
+              type: object
+              required:
+                - namespaceToken
+                - namespaceName
+                - name
+                - accountEmail
+                - shareToken
+                - reserved
+                - createdAt
+              properties:
+                namespaceToken:
+                  type: string
+                namespaceName:
+                  type: string
+                name:
+                  type: string
+                accountEmail:
+                  type: string
+                shareToken:
+                  type: string
+                  description: empty when no live share holds the name
+                reserved:
+                  type: boolean
+                createdAt:
+                  type: integer
+        401:
+          description: unauthorized
+        404:
+          description: namespace or account not found
         500:
           description: internal server error
   
@@ -1249,6 +1336,36 @@ paths:
           description: account not found
         500:
           description: internal server error
+  
+  /unshare/{shareToken}:
+    delete:
+      tags:
+        - admin
+      security:
+        - key: []
+      operationId: deleteShare
+      parameters:
+        - name: shareToken
+          in: path
+          type: string
+          required: true
+      responses:
+        200:
+          description: share removed
+        401:
+          description: unauthorized
+        404:
+          description: share not found
+        500:
+          description: internal server error
+          schema:
+            $ref: "#/definitions/errorMessage"
+        503:
+          description: service unavailable
+          headers:
+            Retry-After:
+              type: integer
+              description: seconds to wait before retrying
 
   #
   # agent.yml

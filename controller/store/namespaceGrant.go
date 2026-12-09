@@ -82,3 +82,70 @@ func (str *Store) DeleteNamespaceGrant(id int, trx *sqlx.Tx) error {
 	}
 	return nil
 }
+
+// DeleteNamespaceGrantsForNamespace soft-deletes every live grant on the namespace and returns how many it
+// deleted.
+func (str *Store) DeleteNamespaceGrantsForNamespace(namespaceId int, trx *sqlx.Tx) (int64, error) {
+	res, err := trx.Exec("update namespace_grants set updated_at = current_timestamp, deleted = true where namespace_id = $1 and not deleted", namespaceId)
+	if err != nil {
+		return 0, errors.Wrap(err, "error executing namespace grants delete for namespace statement")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "error reading namespace grants deleted for namespace")
+	}
+	return n, nil
+}
+
+// NamespaceGrantRepairDetail is a live grant of a deleted namespace, found by the store repair sweep.
+type NamespaceGrantRepairDetail struct {
+	Id             int    `db:"id"`
+	AccountId      int    `db:"account_id"`
+	NamespaceToken string `db:"namespace_token"`
+}
+
+// a live grant whose namespace is deleted.
+const grantsOfDeletedNamespacesWhere = `where not ng.deleted
+	  and exists (select 1 from namespaces dns where dns.id = ng.namespace_id and dns.deleted)`
+
+// CountGrantsOfDeletedNamespaces counts the live grants whose namespace is deleted.
+func (str *Store) CountGrantsOfDeletedNamespaces(trx *sqlx.Tx) (int, error) {
+	var count int
+	if err := trx.QueryRow("select count(*) from namespace_grants ng " + grantsOfDeletedNamespacesWhere).Scan(&count); err != nil {
+		return 0, errors.Wrap(err, "error counting grants of deleted namespaces")
+	}
+	return count, nil
+}
+
+// FindGrantsOfDeletedNamespaces lists, lowest id first, up to limit live grants whose namespace is deleted.
+func (str *Store) FindGrantsOfDeletedNamespaces(limit int, trx *sqlx.Tx) ([]*NamespaceGrantRepairDetail, error) {
+	sql := `select ng.id, ng.account_id, ns.token as namespace_token
+	        from namespace_grants ng
+	        join namespaces ns on ng.namespace_id = ns.id
+	        ` + grantsOfDeletedNamespacesWhere + ` order by ng.id limit $1`
+	var grants []*NamespaceGrantRepairDetail
+	if err := trx.Select(&grants, sql, limit); err != nil {
+		return nil, errors.Wrap(err, "error finding grants of deleted namespaces")
+	}
+	return grants, nil
+}
+
+// DeleteNamespaceGrants soft-deletes the live grants among ids and returns how many it deleted.
+func (str *Store) DeleteNamespaceGrants(ids []int, trx *sqlx.Tx) (int64, error) {
+	if len(ids) == 0 {
+		return 0, nil
+	}
+	query, args, err := sqlx.In("update namespace_grants set updated_at = current_timestamp, deleted = true where id in (?) and not deleted", ids)
+	if err != nil {
+		return 0, errors.Wrap(err, "error building namespace grants delete statement")
+	}
+	res, err := trx.Exec(trx.Rebind(query), args...)
+	if err != nil {
+		return 0, errors.Wrap(err, "error executing namespace grants delete statement")
+	}
+	n, err := res.RowsAffected()
+	if err != nil {
+		return 0, errors.Wrap(err, "error reading namespace grants deleted")
+	}
+	return n, nil
+}

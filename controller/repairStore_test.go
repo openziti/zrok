@@ -96,7 +96,7 @@ func (f *repairStoreFixture) exec(t *testing.T, sql string) {
 }
 
 // repairStoreTables are the tables the sweep reads or writes.
-var repairStoreTables = []string{"accounts", "environments", "shares", "names", "share_name_mappings", "frontend_mappings", "frontends", "access_grants"}
+var repairStoreTables = []string{"accounts", "environments", "shares", "names", "share_name_mappings", "frontend_mappings", "frontends", "access_grants", "namespaces", "namespace_grants", "namespace_frontend_mappings"}
 
 // repairStoreState dumps every row of the tables the sweep touches, for comparing before and after.
 func repairStoreState(t *testing.T) string {
@@ -177,15 +177,18 @@ func TestRepairStoreSurveyCountsAndSamples(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]int{
-		"environments of deleted accounts":       0,
-		"shares in deleted environments":         0,
-		"access frontends of deleted shares":     0,
-		"names of deleted accounts":              0,
-		"allocated names with no mapping":        0,
-		"reserved names held by deleted shares":  1,
-		"allocated names held by deleted shares": 1,
-		"mappings to deleted names":              1,
-		"frontend mappings without a live share": 2,
+		"environments of deleted accounts":        0,
+		"shares in deleted environments":          0,
+		"access frontends of deleted shares":      0,
+		"names of deleted accounts":               0,
+		"names of deleted namespaces":             0,
+		"grants of deleted namespaces":            0,
+		"frontend mappings of deleted namespaces": 0,
+		"allocated names with no mapping":         0,
+		"reserved names held by deleted shares":   1,
+		"allocated names held by deleted shares":  1,
+		"mappings to deleted names":               1,
+		"frontend mappings without a live share":  2,
 	}, found)
 	require.Equal(t, 1, rpt.releasable)
 	require.Equal(t, map[string][]repairStoreRow{
@@ -363,14 +366,14 @@ type strandedWorld struct {
 	strandedReserved                                             int
 }
 
-// seedStrandedWorld seeds conditions A to D beside a healthy live account with a live environment, a live
+// seedStrandedWorld seeds conditions A, B, C and E beside a healthy live account with a live environment, a live
 // share holding a reserved and an allocated name with a frontend mapping, and a live access to it:
 //   - A: a deleted account with a live environment holding a live share on an allocated name with a frontend
 //     mapping; and a deleted environment of the live account holding a live share on a reserved name with
 //     a frontend mapping and an access
 //   - B: an access, from the live environment, to a share deleted long ago
 //   - C: a reserved name of the deleted account, held by nothing
-//   - D: an allocated name of the live account held by nothing
+//   - E: an allocated name of the live account held by nothing
 func seedStrandedWorld(t *testing.T, f *repairStoreFixture) *strandedWorld {
 	t.Helper()
 	w := &strandedWorld{}
@@ -437,7 +440,7 @@ func seedStrandedWorld(t *testing.T, f *repairStoreFixture) *strandedWorld {
 		w.staleAccess = access(f.env, "stale-access", w.oldShare)
 		require.NoError(t, str.DeleteShare(w.oldShare, trx))
 
-		// C and D
+		// C and E
 		w.goneReserved = name(w.goneAccount, "gone-reserved", true)
 		w.leaked = name(f.acct, "leaked", false)
 	})
@@ -480,15 +483,18 @@ func TestRepairStoreStrandedSurvey(t *testing.T) {
 		}
 	}
 	require.Equal(t, map[string]int{
-		"environments of deleted accounts":       1,
-		"shares in deleted environments":         2,
-		"access frontends of deleted shares":     1,
-		"names of deleted accounts":              2,
-		"allocated names with no mapping":        1,
-		"reserved names held by deleted shares":  0,
-		"allocated names held by deleted shares": 0,
-		"mappings to deleted names":              0,
-		"frontend mappings without a live share": 0,
+		"environments of deleted accounts":        1,
+		"shares in deleted environments":          2,
+		"access frontends of deleted shares":      1,
+		"names of deleted accounts":               2,
+		"names of deleted namespaces":             0,
+		"grants of deleted namespaces":            0,
+		"frontend mappings of deleted namespaces": 0,
+		"allocated names with no mapping":         1,
+		"reserved names held by deleted shares":   0,
+		"allocated names held by deleted shares":  0,
+		"mappings to deleted names":               0,
+		"frontend mappings without a live share":  0,
 	}, found)
 	require.Equal(t, map[string][]string{
 		"environments of deleted accounts": {fmt.Sprintf("environment '%d' zid 'gone-env-zid' account '%d'", w.goneEnv, w.goneAccount)},
@@ -551,7 +557,7 @@ func TestRepairStoreStrandedApply(t *testing.T) {
 	require.True(t, frontendMappingExists(t, w.liveFrontend))
 	require.False(t, frontendDeleted(t, w.liveAccess))
 
-	// in order: one batch per condition that found anything, A to D; the deleted account's allocated
+	// in order: one batch per condition that found anything, A, B, C and E; the deleted account's allocated
 	// name was released with its share under A, so C repairs only the reserved one
 	logs := f.logs.String()
 	var at []int
@@ -637,4 +643,176 @@ func TestRepairStoreListsOnlyCommittedIdentities(t *testing.T) {
 	require.NotContains(t, out.String(), "'gone-env-2'\n")
 	require.True(t, rowDeleted(t, "environments", envIDs[0]))
 	require.False(t, rowDeleted(t, "environments", envIDs[1]))
+}
+
+type deletedNamespaceWorld struct {
+	ns, frontend                 int
+	idle, severed, held          repairStoreSeed
+	grant, mapping               int
+	liveGrant, liveMapping       int
+	heldShareToken, severedToken string
+}
+
+// seedDeletedNamespaceWorld seeds what a namespace deleted by an earlier version left behind, beside the
+// fixture's live namespace with a grant and a frontend mapping of its own. the deleted namespace 'old'
+// keeps an idle reserved name, a reserved name severed from its deleted share, a name a live share still
+// holds, a grant and its default mapping to frontend 'fe'.
+func seedDeletedNamespaceWorld(t *testing.T, f *repairStoreFixture) *deletedNamespaceWorld {
+	t.Helper()
+	w := &deletedNamespaceWorld{heldShareToken: "held-token", severedToken: "severed-token"}
+	f.inTrx(t, func(trx *sqlx.Tx) {
+		var err error
+		w.ns, err = str.CreateNamespace(&store.Namespace{Token: "old", Name: "old.example.com"}, trx)
+		require.NoError(t, err)
+		w.frontend, err = str.CreateGlobalFrontend(&store.Frontend{Token: "fe", ZId: "fe-zid", PermissionMode: store.OpenPermissionMode}, trx)
+		require.NoError(t, err)
+		w.mapping, err = str.CreateNamespaceFrontendMapping(w.ns, w.frontend, true, trx)
+		require.NoError(t, err)
+		w.liveMapping, err = str.CreateNamespaceFrontendMapping(f.ns, w.frontend, false, trx)
+		require.NoError(t, err)
+		w.grant, err = str.CreateNamespaceGrant(&store.NamespaceGrant{NamespaceId: w.ns, AccountId: f.acct}, trx)
+		require.NoError(t, err)
+		w.liveGrant, err = str.CreateNamespaceGrant(&store.NamespaceGrant{NamespaceId: f.ns, AccountId: f.acct}, trx)
+		require.NoError(t, err)
+		w.idle.name, err = str.CreateName(&store.Name{NamespaceId: w.ns, Name: "idle", AccountId: f.acct, Reserved: true}, trx)
+		require.NoError(t, err)
+	})
+	w.severed = f.seedIn(t, w.ns, w.severedToken, "severed", true, true)
+	w.held = f.seedIn(t, w.ns, w.heldShareToken, "held", true, false)
+	f.inTrx(t, func(trx *sqlx.Tx) {
+		require.NoError(t, str.DeleteNamespace(w.ns, trx))
+	})
+	return w
+}
+
+// seedIn is seed in the namespace with the given id.
+func (f *repairStoreFixture) seedIn(t *testing.T, nsID int, token, name string, reserved, shareDeleted bool) repairStoreSeed {
+	t.Helper()
+	prev := f.ns
+	f.ns = nsID
+	defer func() { f.ns = prev }()
+	return f.seed(t, token, name, reserved, shareDeleted, false)
+}
+
+func TestRepairStoreDeletedNamespaceSurvey(t *testing.T) {
+	f := setupRepairStoreFixture(t)
+	w := seedDeletedNamespaceWorld(t, f)
+	before := repairStoreState(t)
+
+	rpt, err := repairStoreSurvey(RepairStoreOptions{Batch: DefaultRepairStoreBatch})
+	require.NoError(t, err)
+
+	found := make(map[string]int)
+	described := make(map[string][]string)
+	for _, c := range rpt.conditions {
+		found[c.name] = c.found
+		for _, row := range c.sample {
+			described[c.name] = append(described[c.name], row.describe(c.scope))
+		}
+	}
+	require.Equal(t, 2, found["names of deleted namespaces"])
+	require.Equal(t, 1, found["grants of deleted namespaces"])
+	require.Equal(t, 1, found["frontend mappings of deleted namespaces"])
+	require.Equal(t, []string{
+		fmt.Sprintf("name '%d' name 'idle' namespace 'old' account '%d'", w.idle.name, f.acct),
+		fmt.Sprintf("name '%d' name 'severed' namespace 'old' account '%d'", w.severed.name, f.acct),
+	}, described["names of deleted namespaces"])
+	require.Equal(t, []string{fmt.Sprintf("grant '%d' namespace 'old' account '%d'", w.grant, f.acct)}, described["grants of deleted namespaces"])
+	require.Equal(t, []string{fmt.Sprintf("namespace mapping '%d' namespace 'old' frontend 'fe' (default)", w.mapping)}, described["frontend mappings of deleted namespaces"])
+
+	// the held name is reported and left, never counted as a condition
+	require.Equal(t, 1, rpt.held)
+	require.Equal(t, []repairStoreRow{{kind: "name", id: int64(w.held.name), name: "held", scope: "old", shareToken: "held-token", owner: fmt.Sprintf("account '%d'", f.acct)}}, derefRows(rpt.heldSample))
+
+	out := &bytes.Buffer{}
+	require.NoError(t, runRepairStore(RepairStoreOptions{Batch: DefaultRepairStoreBatch}, out))
+	require.Equal(t, before, repairStoreState(t))
+	require.Contains(t, out.String(), "\nnames of deleted namespaces held by running shares, left (1 of 1); the sweep does not end running shares,\n"+
+		"and each name is released when its share ends; end one with 'zrok2 admin delete share <shareToken>':\n"+
+		fmt.Sprintf("  name '%d' name 'held' namespace 'old' share 'held-token' account '%d'\n", w.held.name, f.acct))
+}
+
+func derefRows(rows []*repairStoreRow) []repairStoreRow {
+	var out []repairStoreRow
+	for _, row := range rows {
+		out = append(out, *row)
+	}
+	return out
+}
+
+func TestRepairStoreDeletedNamespaceApply(t *testing.T) {
+	f := setupRepairStoreFixture(t)
+	w := seedDeletedNamespaceWorld(t, f)
+
+	out := &bytes.Buffer{}
+	require.NoError(t, runRepairStore(RepairStoreOptions{Apply: true, Batch: DefaultRepairStoreBatch}, out))
+
+	require.True(t, nameDeleted(t, w.idle.name))
+	require.True(t, nameDeleted(t, w.severed.name))
+	require.True(t, mappingDeleted(t, w.severed.mapping))
+	require.True(t, rowDeleted(t, "namespace_grants", w.grant))
+	require.True(t, rowDeleted(t, "namespace_frontend_mappings", w.mapping))
+
+	// the held name, its mapping and its share are left; the live namespace's rows are untouched
+	require.False(t, nameDeleted(t, w.held.name))
+	require.False(t, mappingDeleted(t, w.held.mapping))
+	require.False(t, rowDeleted(t, "shares", w.held.share))
+	require.False(t, rowDeleted(t, "namespace_grants", w.liveGrant))
+	require.False(t, rowDeleted(t, "namespace_frontend_mappings", w.liveMapping))
+
+	// one batch per condition, in order: the names, then the grants, then the frontend mappings
+	logs := f.logs.String()
+	var at []int
+	for _, line := range []string{
+		"batch '1' repaired '2' names of deleted namespaces",
+		"batch '2' repaired '1' grants of deleted namespaces",
+		"batch '3' repaired '1' frontend mappings of deleted namespaces",
+	} {
+		i := strings.Index(logs, line)
+		require.GreaterOrEqual(t, i, 0, line)
+		at = append(at, i)
+	}
+	require.IsIncreasing(t, at)
+	require.Contains(t, out.String(), "names released: 0, batches: 3, failed batches: 0")
+
+	// a second run finds nothing to repair and still reports the held name
+	rpt, err := repairStoreSurvey(RepairStoreOptions{Batch: DefaultRepairStoreBatch})
+	require.NoError(t, err)
+	for _, c := range rpt.conditions {
+		require.Zero(t, c.found, c.name)
+	}
+	require.Equal(t, 1, rpt.held)
+
+	// the frontend takes a new default
+	f.inTrx(t, func(trx *sqlx.Tx) {
+		nsID, err := str.CreateNamespace(&store.Namespace{Token: "old", Name: "old.example.com"}, trx)
+		require.NoError(t, err)
+		_, err = str.CreateNamespaceFrontendMapping(nsID, w.frontend, true, trx)
+		require.NoError(t, err)
+	})
+}
+
+func TestRepairStoreDeletedNamespaceBatches(t *testing.T) {
+	f := setupRepairStoreFixture(t)
+	var nsID int
+	f.inTrx(t, func(trx *sqlx.Tx) {
+		var err error
+		nsID, err = str.CreateNamespace(&store.Namespace{Token: "old", Name: "old.example.com"}, trx)
+		require.NoError(t, err)
+		for i := 0; i < 5; i++ {
+			_, err := str.CreateName(&store.Name{NamespaceId: nsID, Name: fmt.Sprintf("name-%d", i), AccountId: f.acct, Reserved: true}, trx)
+			require.NoError(t, err)
+		}
+		require.NoError(t, str.DeleteNamespace(nsID, trx))
+	})
+
+	out := &bytes.Buffer{}
+	require.NoError(t, runRepairStore(RepairStoreOptions{Apply: true, Batch: 2}, out))
+
+	logs := f.logs.String()
+	require.Contains(t, logs, "batch '1' repaired '2' names of deleted namespaces ('0' names released); '2' done so far, '3' remaining")
+	require.Contains(t, logs, "batch '2' repaired '2' names of deleted namespaces ('0' names released); '4' done so far, '1' remaining")
+	require.Contains(t, logs, "batch '3' repaired '1' names of deleted namespaces ('0' names released); '5' done so far, '0' remaining")
+	require.Contains(t, out.String(), "names released: 0, batches: 3, failed batches: 0")
+	require.Zero(t, liveRows(t, "names", "namespace_id", nsID))
 }

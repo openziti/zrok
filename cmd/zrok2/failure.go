@@ -13,6 +13,7 @@ import (
 	"github.com/openziti/zrok/v2/agent/agentGrpc"
 	"github.com/openziti/zrok/v2/cmd/zrok2/subordinate"
 	"github.com/openziti/zrok/v2/environment"
+	"github.com/openziti/zrok/v2/rest_client_zrok/admin"
 	restEnvironment "github.com/openziti/zrok/v2/rest_client_zrok/environment"
 	"github.com/openziti/zrok/v2/rest_client_zrok/share"
 	"github.com/openziti/zrok/v2/rest_model_zrok"
@@ -129,9 +130,21 @@ func (f failure) describe(msg string) string {
 // exitWithFailure reports err under msg and exits with the status its classification calls for; under
 // --panic it panics instead.
 func exitWithFailure(msg string, err error) {
+	exitClassified(msg, err, failure.message)
+}
+
+// exitWithAdminFailure is exitWithFailure for the admin commands: the same classification and exit
+// status, without the advice about 'zrok2 agent', which runs no admin operation.
+func exitWithAdminFailure(msg string, err error) {
+	exitClassified(msg, err, failure.describe)
+}
+
+// exitClassified reports err under msg, rendered by render, and exits with the status its classification
+// calls for; under --panic it panics instead.
+func exitClassified(msg string, err error, render func(failure, string) string) {
 	if !panicInstead {
 		f := classifyFailure(err)
-		_, _ = fmt.Fprintf(os.Stderr, "[%v]: %v\n", tui.ErrorLabel, f.message(msg))
+		_, _ = fmt.Fprintf(os.Stderr, "[%v]: %v\n", tui.ErrorLabel, render(f, msg))
 		os.Exit(f.exitCode)
 	}
 	if err == nil {
@@ -249,6 +262,10 @@ func retryAfterSeconds(err error) int64 {
 	if errors.As(err, &disableErr) {
 		return disableErr.RetryAfter
 	}
+	var adminDeleteShareErr *admin.DeleteShareServiceUnavailable
+	if errors.As(err, &adminDeleteShareErr) {
+		return adminDeleteShareErr.RetryAfter
+	}
 	// an operation without a documented 503 surfaces as an APIError carrying the raw response
 	var apiErr *runtime.APIError
 	if errors.As(err, &apiErr) {
@@ -279,7 +296,7 @@ func answerDetail(status int, payload string) string {
 	detail := fmt.Sprintf("the zrok controller answered '%d %v'", status, strings.ToLower(http.StatusText(status)))
 	switch status {
 	case http.StatusUnauthorized:
-		detail += "; check the account token"
+		detail += "; check the authentication token"
 	case http.StatusNotFound:
 		detail += "; check the token or resource"
 	}

@@ -78,11 +78,14 @@ func (str *Store) UpdateNamespace(ns *Namespace, trx *sqlx.Tx) error {
 }
 
 func (str *Store) FindNamespacesForAccount(accountId int, trx *sqlx.Tx) ([]*Namespace, error) {
-	// find all open namespaces plus namespaces the account has grants for
+	// the namespaces the account may use: open ones, and closed ones on which it holds a live grant. this is
+	// the SQL statement of the rule controller.accountMayUseNamespace states; change both or neither.
 	rows, err := trx.Queryx(`
-		select distinct n.* from namespaces n 
-		left join namespace_grants ng on n.id = ng.namespace_id 
-		where not n.deleted and (n.open = true or ng.account_id = $1)
+		select n.* from namespaces n
+		where not n.deleted
+		  and (n.open = true or exists (
+		    select 1 from namespace_grants ng
+		    where ng.namespace_id = n.id and ng.account_id = $1 and not ng.deleted))
 		order by n.name`, accountId)
 	if err != nil {
 		return nil, errors.Wrap(err, "error finding namespaces for account")

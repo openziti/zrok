@@ -50,6 +50,7 @@ models/ListFrontends200ResponseInner.ts
 models/ListLimitClassesRequest.ts
 models/ListMemberships200Response.ts
 models/ListMemberships200ResponseMembershipsInner.ts
+models/ListNames200ResponseInner.ts
 models/ListNamespaces200ResponseInner.ts
 models/ListOrganizationMembers200Response.ts
 models/ListOrganizationMembers200ResponseMembersInner.ts
