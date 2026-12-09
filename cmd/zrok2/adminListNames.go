@@ -23,6 +23,7 @@ func newAdminListNamesCommand() *adminListNamesCommand {
 	cmd := &cobra.Command{
 		Use:   "names <namespaceToken> [<accountEmail>]",
 		Short: "List names in a namespace",
+		Long:  "List the names in a namespace with their owners and the shares holding them\n\n" + exitCodesHelp,
 		Args:  cobra.RangeArgs(1, 2),
 	}
 	command := &adminListNamesCommand{cmd: cmd}
@@ -34,15 +35,15 @@ func (cmd *adminListNamesCommand) run(_ *cobra.Command, args []string) {
 	const action = "error listing names"
 	env, err := environment.LoadRoot()
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 	zrok, err := env.Client()
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 	auth, err := getAdminAuth()
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 
 	req := admin.NewListNamesParams().WithNamespaceToken(args[0])
@@ -51,7 +52,7 @@ func (cmd *adminListNamesCommand) run(_ *cobra.Command, args []string) {
 	}
 	resp, err := zrok.Admin.ListNames(req, auth)
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 
 	fmt.Println()

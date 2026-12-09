@@ -21,6 +21,7 @@ Method | HTTP request | Description
 [**delete_name**](AdminApi.md#delete_name) | **DELETE** /name/{namespaceToken}/{name} | 
 [**delete_namespace**](AdminApi.md#delete_namespace) | **DELETE** /namespace | 
 [**delete_organization**](AdminApi.md#delete_organization) | **DELETE** /organization | 
+[**delete_share**](AdminApi.md#delete_share) | **DELETE** /unshare/{shareToken} | 
 [**get_name**](AdminApi.md#get_name) | **GET** /name/{namespaceToken}/{name} | 
 [**get_skip_interstitial_grant**](AdminApi.md#get_skip_interstitial_grant) | **GET** /skip-interstitial-grant | 
 [**grant_skip_interstitial**](AdminApi.md#grant_skip_interstitial) | **POST** /skip-interstitial-grant | 
@@ -1331,6 +1332,81 @@ void (empty response body)
 **401** | unauthorized |  -  |
 **404** | organization not found |  -  |
 **500** | internal server error |  -  |
+
+[[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
+
+# **delete_share**
+> delete_share(share_token)
+
+### Example
+
+* Api Key Authentication (key):
+
+```python
+import zrok_api
+from zrok_api.rest import ApiException
+from pprint import pprint
+
+# Defining the host is optional and defaults to /api/v2
+# See configuration.py for a list of all supported configuration parameters.
+configuration = zrok_api.Configuration(
+    host = "/api/v2"
+)
+
+# The client must configure the authentication and authorization parameters
+# in accordance with the API server security policy.
+# Examples for each auth method are provided below, use the example that
+# satisfies your auth use case.
+
+# Configure API key authorization: key
+configuration.api_key['key'] = os.environ["API_KEY"]
+
+# Uncomment below to setup prefix (e.g. Bearer) for API key, if needed
+# configuration.api_key_prefix['key'] = 'Bearer'
+
+# Enter a context with an instance of the API client
+with zrok_api.ApiClient(configuration) as api_client:
+    # Create an instance of the API class
+    api_instance = zrok_api.AdminApi(api_client)
+    share_token = 'share_token_example' # str | 
+
+    try:
+        api_instance.delete_share(share_token)
+    except Exception as e:
+        print("Exception when calling AdminApi->delete_share: %s\n" % e)
+```
+
+
+
+### Parameters
+
+
+Name | Type | Description  | Notes
+------------- | ------------- | ------------- | -------------
+ **share_token** | **str**|  | 
+
+### Return type
+
+void (empty response body)
+
+### Authorization
+
+[key](../README.md#key)
+
+### HTTP request headers
+
+ - **Content-Type**: Not defined
+ - **Accept**: application/zrok.v1+json
+
+### HTTP response details
+
+| Status code | Description | Response headers |
+|-------------|-------------|------------------|
+**200** | share removed |  -  |
+**401** | unauthorized |  -  |
+**404** | share not found |  -  |
+**500** | internal server error |  -  |
+**503** | service unavailable |  * Retry-After - seconds to wait before retrying <br>  |
 
 [[Back to top]](#) [[Back to API list]](../README.md#documentation-for-api-endpoints) [[Back to Model list]](../README.md#documentation-for-models) [[Back to README]](../README.md)
 

@@ -117,6 +117,7 @@ Class | Method | HTTP request | Description
 *AdminApi* | [**delete_name**](docs/AdminApi.md#delete_name) | **DELETE** /name/{namespaceToken}/{name} | 
 *AdminApi* | [**delete_namespace**](docs/AdminApi.md#delete_namespace) | **DELETE** /namespace | 
 *AdminApi* | [**delete_organization**](docs/AdminApi.md#delete_organization) | **DELETE** /organization | 
+*AdminApi* | [**delete_share**](docs/AdminApi.md#delete_share) | **DELETE** /unshare/{shareToken} | 
 *AdminApi* | [**get_name**](docs/AdminApi.md#get_name) | **GET** /name/{namespaceToken}/{name} | 
 *AdminApi* | [**get_skip_interstitial_grant**](docs/AdminApi.md#get_skip_interstitial_grant) | **GET** /skip-interstitial-grant | 
 *AdminApi* | [**grant_skip_interstitial**](docs/AdminApi.md#grant_skip_interstitial) | **POST** /skip-interstitial-grant | 

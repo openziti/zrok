@@ -8,6 +8,10 @@ FIX: An account whose access to a closed namespace had been removed still saw th
 
 FEATURE: `zrok2 admin list names <namespaceToken> [<accountEmail>]` lists the names in a namespace with their owners and the shares holding them. `zrok2 admin delete name <namespaceToken> <name>` deletes any account's name once it is free. Together they let an operator release the names left behind by an account whose access to a closed namespace was removed. The operations are `GET /names/{namespaceToken}` and `DELETE /name/{namespaceToken}/{name}` in the admin API.
 
+FEATURE: `zrok2 admin delete share <shareToken>` ends any account's share, as `zrok2 delete share` does for the account's own. It does not stop the account from creating the share again; to keep an account off a closed namespace, remove its grant first. The operation is `DELETE /unshare/{shareToken}` in the admin API.
+
+CHANGE: When the zrok controller answers 401, the CLI now advises checking the authentication token rather than the account token, because the admin commands authenticate with `ZROK2_ADMIN_TOKEN` and not an account token.
+
 ## v2.0.11
 
 FIX: The metrics bridge with a file source could skip usage events, or pass on a partial event that was then discarded, when it read the file while OpenZiti was writing to it. Some usage consequently went unrecorded. The file source now delivers each event once, when its line is complete.

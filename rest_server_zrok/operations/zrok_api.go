@@ -199,6 +199,13 @@ func NewZrokAPI(spec *loads.Document) *ZrokAPI {
 			return middleware.NotImplemented("operation admin.DeleteOrganization has not yet been implemented")
 		}),
 
+		AdminDeleteShareHandler: admin.DeleteShareHandlerFunc(func(params admin.DeleteShareParams, principal *rest_model_zrok.Principal) middleware.Responder {
+			_ = params
+			_ = principal
+
+			return middleware.NotImplemented("operation admin.DeleteShare has not yet been implemented")
+		}),
+
 		ShareDeleteShareNameHandler: share.DeleteShareNameHandlerFunc(func(params share.DeleteShareNameParams, principal *rest_model_zrok.Principal) middleware.Responder {
 			_ = params
 			_ = principal
@@ -748,6 +755,8 @@ type ZrokAPI struct {
 	AdminDeleteNamespaceHandler admin.DeleteNamespaceHandler
 	// AdminDeleteOrganizationHandler sets the operation handler for the delete organization operation
 	AdminDeleteOrganizationHandler admin.DeleteOrganizationHandler
+	// AdminDeleteShareHandler sets the operation handler for the delete share operation
+	AdminDeleteShareHandler admin.DeleteShareHandler
 	// ShareDeleteShareNameHandler sets the operation handler for the delete share name operation
 	ShareDeleteShareNameHandler share.DeleteShareNameHandler
 	// EnvironmentDisableHandler sets the operation handler for the disable operation
@@ -1026,6 +1035,9 @@ func (o *ZrokAPI) Validate() error {
 	}
 	if o.AdminDeleteOrganizationHandler == nil {
 		unregistered = append(unregistered, "admin.DeleteOrganizationHandler")
+	}
+	if o.AdminDeleteShareHandler == nil {
+		unregistered = append(unregistered, "admin.DeleteShareHandler")
 	}
 	if o.ShareDeleteShareNameHandler == nil {
 		unregistered = append(unregistered, "share.DeleteShareNameHandler")
@@ -1413,6 +1425,10 @@ func (o *ZrokAPI) initHandlerCache() {
 		o.handlers["DELETE"] = make(map[string]http.Handler)
 	}
 	o.handlers["DELETE"]["/organization"] = admin.NewDeleteOrganization(o.context, o.AdminDeleteOrganizationHandler)
+	if o.handlers["DELETE"] == nil {
+		o.handlers["DELETE"] = make(map[string]http.Handler)
+	}
+	o.handlers["DELETE"]["/unshare/{shareToken}"] = admin.NewDeleteShare(o.context, o.AdminDeleteShareHandler)
 	if o.handlers["DELETE"] == nil {
 		o.handlers["DELETE"] = make(map[string]http.Handler)
 	}

@@ -115,7 +115,7 @@ func TestAdminDeleteNameRefusesLiveHolder(t *testing.T) {
 
 	resp := newDeleteNameHandler().Handle(admin.DeleteNameParams{NamespaceToken: "public", Name: "demo"}, getNameAdminPrincipal(t))
 	require.IsType(t, &admin.DeleteNameConflict{}, resp)
-	require.Equal(t, "name 'demo' in namespace 'public' is in use by share 'share-token'", string(resp.(*admin.DeleteNameConflict).Payload))
+	require.Equal(t, "name 'demo' in namespace 'public' is in use by share 'share-token'; run 'zrok2 admin delete share share-token' to end it", string(resp.(*admin.DeleteNameConflict).Payload))
 	require.Empty(t, pub.recorded())
 
 	trx, err := str.Begin()

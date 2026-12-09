@@ -603,7 +603,13 @@ zrok2 admin list names <namespaceToken> user@example.com
 zrok2 admin delete name <namespaceToken> <name>
 ```
 
-If a share still holds a name, the delete reports its token. Delete the name again after the owner ends the share.
+If a share still holds a name, the delete reports its token. End that share, then delete the name again:
+
+```bash
+zrok2 admin delete share <shareToken>
+```
+
+Deleting a share does not stop the account from creating it again. Remove the grant first so the account cannot recreate the share.
 
 ### Setting default namespace
 

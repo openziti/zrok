@@ -39,6 +39,20 @@ Granting the account again restores everything: its names reappear in its listin
 
 Run `zrok2 admin list names <namespaceToken>` to see the namespace's names, or pass the account's email as a second argument to see only its names. Each row includes the owner, whether the name is reserved, when it was created, and the token of the share holding it, if any.
 
-Run `zrok2 admin delete name <namespaceToken> <name>` for each name to release. The command can delete another account's name even when that account has lost access to the namespace. If a share still holds the name, the command reports the share token. Delete the name again after the owner ends the share.
+Run `zrok2 admin delete name <namespaceToken> <name>` for each name to release. The command can delete another account's name even when that account has lost access to the namespace. If a share still holds the name, the command reports the share token and the command that ends it. End the share as described below, then delete the name again.
 
 The admin API exposes these operations as `GET /names/{namespaceToken}` with an optional `email` query parameter and `DELETE /name/{namespaceToken}/{name}`. A held name returns 409.
+
+## Ending another account's share
+
+Run `zrok2 admin delete share <shareToken>` to end any account's share, as `zrok2 delete share` does for the account's own. The admin API exposes it as `DELETE /unshare/{shareToken}`; the path is not under `/share`, whose fixed children (`/share/name`, `/share/names`, `/share/namespaces`) a private share's chosen token could collide with.
+
+`deleteShareHandler` (`controller/deleteShare.go`) finds the share by token and tears it down through `teardownShare`, the same as `unshare` and the other teardown paths, then publishes the unbinds after its commit (see `share-teardown.md`). It answers 401 to a caller who is not an admin, 404 for a token with no live share, 503 with `Retry-After` when OpenZiti is rate limiting and 500 for any other failure; on a failure the store is left as it was. It logs the deleted share and its owning account. An admin principal never carries an email, so the log names no admin.
+
+What the owner's side does is what it does when the owner runs `zrok2 delete share` from another terminal; on 2026-12-09 both were run against a dev controller on PostgreSQL with OpenZiti, for a public share on a reserved name, and behaved the same:
+
+- A share started standalone (`zrok2 share public`) keeps running. Its OpenZiti listener fails to re-bind the deleted service and logs the failure in a tight loop for about 20 seconds (some 60,000 lines), then goes quiet; the process does not exit. Interrupted, it tries to delete the share and reports the controller's 404.
+- A share managed by an agent stays `active` in `zrok2 agent status` for as long as was watched (65 seconds); the worker's stderr carries the same burst into the agent log, and the agent neither retries nor marks the share failed. `zrok2 agent release share` stops the worker.
+- The frontend answers 502 for the first seconds and then 404, the not-found page that asks whether `zrok2 share` is running.
+
+It evicts and does not ban. An account that may still use the namespace can create the share again. To keep an account off a closed namespace, remove its grant first; the recreate is then refused with the 409 above. The cleanup for a revoked account that keeps a share up is: remove the grant, list its names, delete the share that holds one, delete the names.

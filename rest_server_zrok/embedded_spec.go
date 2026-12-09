@@ -4309,6 +4309,53 @@ func init() {
         ]
       }
     },
+    "/unshare/{shareToken}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "deleteShare",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "shareToken",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "share removed"
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "404": {
+            "description": "share not found"
+          },
+          "500": {
+            "description": "internal server error",
+            "schema": {
+              "$ref": "#/definitions/errorMessage"
+            }
+          },
+          "503": {
+            "description": "service unavailable",
+            "headers": {
+              "Retry-After": {
+                "type": "integer",
+                "description": "seconds to wait before retrying"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
     "/verify": {
       "post": {
         "tags": [
@@ -9054,6 +9101,53 @@ func init() {
           },
           "404": {
             "description": "not found"
+          },
+          "500": {
+            "description": "internal server error",
+            "schema": {
+              "$ref": "#/definitions/errorMessage"
+            }
+          },
+          "503": {
+            "description": "service unavailable",
+            "headers": {
+              "Retry-After": {
+                "type": "integer",
+                "description": "seconds to wait before retrying"
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "key": []
+          }
+        ]
+      }
+    },
+    "/unshare/{shareToken}": {
+      "delete": {
+        "tags": [
+          "admin"
+        ],
+        "operationId": "deleteShare",
+        "parameters": [
+          {
+            "type": "string",
+            "name": "shareToken",
+            "in": "path",
+            "required": true
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "share removed"
+          },
+          "401": {
+            "description": "unauthorized"
+          },
+          "404": {
+            "description": "share not found"
           },
           "500": {
             "description": "internal server error",

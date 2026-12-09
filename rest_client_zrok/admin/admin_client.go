@@ -131,6 +131,8 @@ type ClientService interface {
 
 	DeleteOrganization(params *DeleteOrganizationParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteOrganizationOK, error)
 
+	DeleteShare(params *DeleteShareParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteShareOK, error)
+
 	GetName(params *GetNameParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*GetNameOK, error)
 
 	GetSkipInterstitialGrant(params *GetSkipInterstitialGrantParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*GetSkipInterstitialGrantOK, error)
@@ -921,6 +923,50 @@ func (a *Client) DeleteOrganization(params *DeleteOrganizationParams, authInfo r
 	//
 	// safeguard: normally, in the absence of a default response, unknown success responses return an error above: so this is a codegen issue
 	msg := fmt.Sprintf("unexpected success response for deleteOrganization: API contract not enforced by server. Client expected to get an error, but got: %T", result)
+	panic(msg)
+}
+
+/*
+DeleteShare delete share API
+*/
+func (a *Client) DeleteShare(params *DeleteShareParams, authInfo runtime.ClientAuthInfoWriter, opts ...ClientOption) (*DeleteShareOK, error) {
+	// NOTE: parameters are not validated before sending
+	if params == nil {
+		params = NewDeleteShareParams()
+	}
+	op := &runtime.ClientOperation{
+		ID:                 "deleteShare",
+		Method:             "DELETE",
+		PathPattern:        "/unshare/{shareToken}",
+		ProducesMediaTypes: []string{"application/zrok.v1+json"},
+		ConsumesMediaTypes: []string{"application/zrok.v1+json"},
+		Schemes:            []string{"http"},
+		Params:             params,
+		Reader:             &DeleteShareReader{formats: a.formats},
+		AuthInfo:           authInfo,
+		Context:            params.Context,
+		Client:             params.HTTPClient,
+	}
+	for _, opt := range opts {
+		opt(op)
+	}
+	result, err := a.transport.Submit(op)
+	if err != nil {
+		return nil, err
+	}
+
+	// only one success response has to be checked
+	success, ok := result.(*DeleteShareOK)
+	if ok {
+		return success, nil
+	}
+
+	// unexpected success response.
+
+	// no default response is defined.
+	//
+	// safeguard: normally, in the absence of a default response, unknown success responses return an error above: so this is a codegen issue
+	msg := fmt.Sprintf("unexpected success response for deleteShare: API contract not enforced by server. Client expected to get an error, but got: %T", result)
 	panic(msg)
 }
 

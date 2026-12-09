@@ -19,6 +19,7 @@ func newAdminDeleteNameCommand() *adminDeleteNameCommand {
 	cmd := &cobra.Command{
 		Use:   "name <namespaceToken> <name>",
 		Short: "Delete a name in a namespace",
+		Long:  "Delete any account's name in a namespace once no running share holds it\n\n" + exitCodesHelp,
 		Args:  cobra.ExactArgs(2),
 	}
 	command := &adminDeleteNameCommand{cmd: cmd}
@@ -33,20 +34,20 @@ func (cmd *adminDeleteNameCommand) run(_ *cobra.Command, args []string) {
 
 	env, err := environment.LoadRoot()
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 	zrok, err := env.Client()
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 	auth, err := getAdminAuth()
 	if err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 
 	req := admin.NewDeleteNameParams().WithNamespaceToken(namespaceToken).WithName(name)
 	if _, err := zrok.Admin.DeleteName(req, auth); err != nil {
-		exitWithFailure(action, err)
+		exitWithAdminFailure(action, err)
 	}
 	dl.Infof("deleted name '%s' in namespace '%s'", name, namespaceToken)
 }

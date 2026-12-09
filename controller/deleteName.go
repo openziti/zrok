@@ -54,7 +54,8 @@ func (h *deleteNameHandler) Handle(params admin.DeleteNameParams, principal *res
 		return admin.NewDeleteNameInternalServerError()
 	}
 	if conflict != nil {
-		message := fmt.Sprintf("name '%s' in namespace '%s' is in use by share '%s'", conflict.name, conflict.namespace, conflict.shareToken)
+		message := fmt.Sprintf("name '%s' in namespace '%s' is in use by share '%s'; run 'zrok2 admin delete share %s' to end it",
+			conflict.name, conflict.namespace, conflict.shareToken, conflict.shareToken)
 		return admin.NewDeleteNameConflict().WithPayload(rest_model_zrok.ErrorMessage(message))
 	}
 
@@ -73,6 +74,6 @@ func (h *deleteNameHandler) Handle(params admin.DeleteNameParams, principal *res
 	}
 	publishMappingUpdates(unbinds)
 
-	dl.Infof("admin '%s' deleted name '%s' in namespace '%s' owned by account '%s'", principal.Email, params.Name, ns.Token, owner.Email)
+	dl.Infof("deleted name '%s' in namespace '%s' owned by account '%s'", params.Name, ns.Token, owner.Email)
 	return admin.NewDeleteNameOK()
 }

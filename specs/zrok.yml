@@ -1332,6 +1332,36 @@ paths:
           description: account not found
         500:
           description: internal server error
+  
+  /unshare/{shareToken}:
+    delete:
+      tags:
+        - admin
+      security:
+        - key: []
+      operationId: deleteShare
+      parameters:
+        - name: shareToken
+          in: path
+          type: string
+          required: true
+      responses:
+        200:
+          description: share removed
+        401:
+          description: unauthorized
+        404:
+          description: share not found
+        500:
+          description: internal server error
+          schema:
+            $ref: "#/definitions/errorMessage"
+        503:
+          description: service unavailable
+          headers:
+            Retry-After:
+              type: integer
+              description: seconds to wait before retrying
 
   #
   # agent.yml

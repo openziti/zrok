@@ -72,6 +72,7 @@ func Run(inCfg *config.Config) error {
 	api.AdminDeleteNameHandler = newDeleteNameHandler()
 	api.AdminDeleteNamespaceHandler = newDeleteNamespaceHandler()
 	api.AdminDeleteOrganizationHandler = newDeleteOrganizationHandler()
+	api.AdminDeleteShareHandler = newDeleteShareHandler()
 	api.AdminGetNameHandler = newGetNameHandler()
 	api.AdminGetSkipInterstitialGrantHandler = newGetSkipInterstitialGrantHandler()
 	api.AdminGrantSkipInterstitialHandler = newGrantSkipInterstitialHandler()

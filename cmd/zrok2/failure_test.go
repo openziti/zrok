@@ -11,6 +11,7 @@ import (
 
 	"github.com/go-openapi/runtime"
 	"github.com/openziti/zrok/v2/agent/agentGrpc"
+	"github.com/openziti/zrok/v2/rest_client_zrok/admin"
 	restEnvironment "github.com/openziti/zrok/v2/rest_client_zrok/environment"
 	"github.com/openziti/zrok/v2/rest_client_zrok/metadata"
 	"github.com/openziti/zrok/v2/rest_client_zrok/share"
@@ -111,12 +112,22 @@ func TestFailureMessageUsesConflictPayloadAndAdvice(t *testing.T) {
 
 func TestFailureMessageWithoutPayloadNamesStatus(t *testing.T) {
 	f := classifyFailure(share.NewShareUnauthorized())
-	assert.Equal(t, "the zrok controller answered '401 unauthorized'; check the account token", f.detail)
+	assert.Equal(t, "the zrok controller answered '401 unauthorized'; check the authentication token", f.detail)
 }
 
 func TestFailureMessageWithoutPayloadHints(t *testing.T) {
 	assert.Equal(t, "the zrok controller answered '404 not found'; check the token or resource", classifyFailure(share.NewShareNotFound()).detail)
 	assert.Equal(t, "the zrok controller answered '409 conflict'", classifyFailure(&runtime.APIError{OperationName: "share", Code: http.StatusConflict}).detail)
+}
+
+// the admin commands render with describe, through exitWithAdminFailure: a refusal keeps exit 2 and leaves
+// out the advice about 'zrok2 agent'.
+func TestAdminFailureLeavesOutAgentAdvice(t *testing.T) {
+	err := &admin.DeleteNameConflict{Payload: "name 'demo' in namespace 'public' is in use by share 'abc123'"}
+	f := classifyFailure(errors.Wrap(err, "error deleting name"))
+	assert.Equal(t, exitPermanent, f.exitCode)
+	assert.Equal(t, "error deleting name (name 'demo' in namespace 'public' is in use by share 'abc123')", f.describe("error deleting name"))
+	assert.NotContains(t, f.describe("error deleting name"), "zrok2 agent")
 }
 
 func TestFailureMessageTransientHasNoAdvice(t *testing.T) {
@@ -132,6 +143,7 @@ func TestServiceUnavailableMessageUsesRetryAfter(t *testing.T) {
 		&share.UnaccessServiceUnavailable{RetryAfter: 5},
 		&restEnvironment.EnableServiceUnavailable{RetryAfter: 5},
 		&restEnvironment.DisableServiceUnavailable{RetryAfter: 5},
+		&admin.DeleteShareServiceUnavailable{RetryAfter: 5},
 	} {
 		f := classifyFailure(errors.Wrap(err, "unable to create share"))
 		assert.Equal(t, exitTransient, f.exitCode, "%T", err)
@@ -153,7 +165,7 @@ func TestClassifyAgentControllerResponse(t *testing.T) {
 	}{
 		{agentGrpc.ControllerResponse{Status: 400, Payload: "client upgrade required"}, exitPermanent, "client upgrade required"},
 		{agentGrpc.ControllerResponse{Status: 409, Payload: "name 'app' is held by share 'existing'"}, exitPermanent, "name 'app' is held by share 'existing'"},
-		{agentGrpc.ControllerResponse{Status: 401}, exitPermanent, "the zrok controller answered '401 unauthorized'; check the account token"},
+		{agentGrpc.ControllerResponse{Status: 401}, exitPermanent, "the zrok controller answered '401 unauthorized'; check the authentication token"},
 		{agentGrpc.ControllerResponse{Status: 429}, exitTransient, "the zrok service is busy, retry shortly"},
 		{agentGrpc.ControllerResponse{Status: 500, Payload: "controller failure"}, exitTransient, "controller failure"},
 		{agentGrpc.ControllerResponse{Status: 503, RetryAfter: 5}, exitTransient, "the zrok service is busy, retry in 5 seconds"},

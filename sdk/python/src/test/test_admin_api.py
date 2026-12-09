@@ -128,6 +128,12 @@ class TestAdminApi(unittest.TestCase):
         """
         pass
 
+    def test_delete_share(self) -> None:
+        """Test case for delete_share
+
+        """
+        pass
+
     def test_get_name(self) -> None:
         """Test case for get_name
 
