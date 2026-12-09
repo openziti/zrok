@@ -71,4 +71,17 @@ The answers follow the admin operations around it: 401 to a caller who is not an
 
 `healSeveredName` counts a frontend mapping that has no share row at all as a live holder. Such a name blocks the namespace delete, and the 409 names a token that `zrok2 admin delete share` answers 404 for. That row is `zrok2 admin repair-store`'s to remove (condition 3 in `repair-store.md`); run it, then delete the namespace again.
 
+## Accepted limits
+
+These were decided when this behaviour was designed (2026-12-08), and each names what would reopen it.
+
+- Removing a grant does not end running shares or release names by itself. A running share may stay, and the cleanup is the operator's act, with the commands above. Reopen if operators find every removal followed by the same three commands.
+- An account that has lost access cannot see or delete the names it still holds; the operator releases them. Reopen if an account reports a reserved-name limit it cannot see the cause of.
+- The admin name listing has no paging and there is no bulk delete. A namespace's names come back in one answer, which is large for a very large open namespace; the account filter bounds the case the listing exists for. Reopen when someone needs the unfiltered list of a large namespace.
+- Deleting a namespace refuses while shares run on it and does not end them itself. Ending a share is a separate act with its own command, and ending every share on a namespace would make many OpenZiti calls inside one request. Reopen if operators need to retire a busy namespace in one step.
+- Any account can tell a namespace that exists from one that does not: share create answers "not found" for one and "not granted" for the other, and the account's name endpoints answer 404 and 401. Only the namespace's names are hidden from an account without access.
+- The v1 line is unchanged. From reading and not from a test, a v1 reserved share on a closed frontend outlives its frontend grant in the same way; that line takes only fixes that protect the shared infrastructure.
+
+## After a namespace is gone
+
 A share can still outlive its namespace: one left running by a namespace delete from before this refusal, or one whose create raced the delete. When that share ends, `releaseShareFromStore` deletes its names with it, reserved or not, because a name in a deleted namespace has nowhere to be used again (see `share-teardown.md`). What earlier namespace deletes left behind, names no running share holds, grants and frontend mappings, is released by `zrok2 admin repair-store`, which lists and leaves the names running shares still hold (see `repair-store.md`).
