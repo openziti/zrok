@@ -1,0 +1,10 @@
+# NetFoundry Preview (nfpreview) builds a preview of the docs site for each pull request.
+# A pull request builds only when it changes a file below. The site lives in website/, and
+# website/docusaurus.config.ts also reads ../etc and ../docker/compose, so changes there
+# change the published site too.
+detect:
+  paths:
+    - "website/**"
+    - "etc/**"
+    - "docker/compose/**"
+    - ".nfpreview.yml"
