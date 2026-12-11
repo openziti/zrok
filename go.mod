@@ -8,7 +8,7 @@ require (
 	github.com/charmbracelet/bubbles v0.14.0
 	github.com/charmbracelet/bubbletea v0.23.1
 	github.com/charmbracelet/lipgloss v1.1.0
-	github.com/go-jose/go-jose/v4 v4.1.5
+	github.com/go-jose/go-jose/v4 v4.1.7
 	github.com/go-openapi/errors v0.22.8
 	github.com/go-openapi/loads v0.25.0
 	github.com/go-openapi/runtime v0.33.0

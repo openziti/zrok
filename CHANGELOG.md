@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+CHANGE: **OIDC sign-in now rejects RSA signing keys larger than 4,096 bits.** OAuth uses go-jose v4.1.7. Existing zrok OAuth session cookies still decrypt with the same configuration.
+
 CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Lower any higher value before upgrading. The metrics bridge, metrics consumer and dynamic proxy now use RabbitMQ Go client v1.17.0.
 
 ## v2.0.12
