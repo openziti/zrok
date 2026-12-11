@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+CHANGE: **Account verification, password reset and limit warning emails now carry `X-Auto-Response-Suppress: All`**, which asks Microsoft Exchange and Outlook not to send out-of-office and other automatic replies to the sending address. The controller sends mail with go-mail v0.7.2. The envelope, subject, links and warning text are unchanged, and sending still requires STARTTLS with a verified certificate and SMTP authentication.
+
 CHANGE: **OIDC sign-in now rejects RSA signing keys larger than 4,096 bits.** OAuth uses go-jose v4.1.7. Existing zrok OAuth session cookies still decrypt with the same configuration.
 
 CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Lower any higher value before upgrading. The metrics bridge, metrics consumer and dynamic proxy now use RabbitMQ Go client v1.17.0.
