@@ -45,7 +45,7 @@ require (
 	github.com/openziti/transport/v2 v2.0.194
 	github.com/openziti/ziti v1.6.0
 	github.com/pkg/errors v0.9.1
-	github.com/rabbitmq/amqp091-go v1.10.0
+	github.com/rabbitmq/amqp091-go v1.17.0
 	github.com/rubenv/sql-migrate v1.6.0
 	github.com/shirou/gopsutil/v3 v3.24.5
 	github.com/sirupsen/logrus v1.10.2

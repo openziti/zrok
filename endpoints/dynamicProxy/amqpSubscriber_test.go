@@ -135,6 +135,12 @@ func TestSubscriberPrefetchMustBePositive(t *testing.T) {
 	}
 }
 
+func TestSubscriberRejectsPrefetchAboveWireLimit(t *testing.T) {
+	cfg := &config{AmqpSubscriber: &amqpSubscriberConfig{Prefetch: 65536}}
+	_, err := newAmqpSubscriber(cfg)
+	require.EqualError(t, err, "amqp_subscriber.prefetch must be between '1' and '65535', got '65536'")
+}
+
 func TestSubscriberStopDuringUnresponsiveBrokerReturnsPromptly(t *testing.T) {
 	// a listener that accepts the connection and never speaks amqp, so the dial hangs in the handshake
 	l, err := net.Listen("tcp", "127.0.0.1:0")

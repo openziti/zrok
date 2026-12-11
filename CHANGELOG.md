@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Lower any higher value before upgrading. The metrics bridge, metrics consumer and dynamic proxy now use RabbitMQ Go client v1.17.0.
+
 ## v2.0.12
 
 CHANGE: **`zrok2 admin delete namespace` now refuses, naming the shares, while any share is running on a name in the namespace**, and when it succeeds it also releases the namespace's names, access grants and frontend mappings. Before, it removed only the namespace: shares on it were left running, its names stayed counted against their owners where nobody could see or delete them, and a frontend whose default namespace had been deleted could not be given a new default. End the running shares with `zrok2 admin delete share` first.

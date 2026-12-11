@@ -2,6 +2,7 @@ package metrics
 
 import (
 	"context"
+	"math"
 	"net"
 	"time"
 
@@ -43,8 +44,8 @@ type amqpSource struct {
 }
 
 func newAmqpSource(cfg *AmqpSourceConfig) (*amqpSource, error) {
-	if cfg.Prefetch < 0 {
-		return nil, errors.New("prefetch must be positive")
+	if cfg.Prefetch < 0 || cfg.Prefetch > math.MaxUint16 {
+		return nil, errors.Errorf("metrics.agent.source.prefetch must be between '0' and '%d', got '%d'", math.MaxUint16, cfg.Prefetch)
 	}
 	config := *cfg
 	if config.Prefetch == 0 {

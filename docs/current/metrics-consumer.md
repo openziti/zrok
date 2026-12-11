@@ -14,7 +14,7 @@ The following optional configuration values use these defaults when unset:
 
 | Configuration path | Default |
 | --- | --- |
-| `metrics.agent.source.prefetch` | 64 |
+| `metrics.agent.source.prefetch` | 64, also used for zero. Explicit limits range from 1 to 65,535. |
 | `metrics.agent.retry_attempts` | 5 attempts per enrichment or durable-write operation |
 | `metrics.agent.retry_initial_backoff` | `1s` |
 | `metrics.agent.retry_max_backoff` | `30s` |
