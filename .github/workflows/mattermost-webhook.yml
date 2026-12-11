@@ -23,7 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     name: POST Webhook
     steps:
-    - uses: openziti/ziti-mattermost-action-py@v1
+    - uses: openziti/ziti-mattermost-action-py@main
       if: |
         github.repository_owner == 'openziti'
         && ((github.event_name != 'pull_request_review')
@@ -32,5 +32,3 @@ jobs:
         zitiId: ${{ secrets.ZITI_MATTERMOST_IDENTITY }}
         webhookUrl: ${{ secrets.ZHOOK_URL_DEV_NOTIFICATIONS }}
         eventJson: ${{ toJson(github.event) }}
-        senderUsername: "GitHubZ"
-        destChannel: "dev-notifications"
