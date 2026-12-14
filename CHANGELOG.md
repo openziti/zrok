@@ -4,11 +4,15 @@
 
 NOTICE: **Leave `acme_server` disabled in Caddyfiles used for zrok shares.** This guidance also applies to v2.0.12. An unauthenticated client that can reach the ACME endpoint can cause the share process to consume excessive CPU or crash. If your Caddyfile enables `acme_server`, remove the directive and restart the share. Keep it disabled until you upgrade to a zrok release that includes the upstream Caddy fix.
 
+NOTICE: **Node.js SDK applications that serve a share through the Express adapter with `express.json()` or another body-parser middleware can be crashed by a single request.** body-parser releases before 1.20.9 on the 1.x line, and before 2.4.0 on the 2.x line, throw an uncaught exception when a compressed request body is followed by trailing bytes, which ends the process serving the share. Refresh your application's Express dependencies, for example with `npm update express body-parser`, and check with `npm ls body-parser` that every copy is 1.20.9 or later on 1.x, or 2.4.0 or later on 2.x. (https://github.com/advisories/GHSA-27r3-jxmh-p828)
+
 CHANGE: **Account verification, password reset and limit warning emails now carry `X-Auto-Response-Suppress: All`**, which asks Microsoft Exchange and Outlook not to send out-of-office and other automatic replies to the sending address. The controller sends mail with go-mail v0.7.2. The envelope, subject, links and warning text are unchanged, and sending still requires STARTTLS with a verified certificate and SMTP authentication.
 
 CHANGE: **OIDC sign-in now rejects RSA signing keys larger than 4,096 bits.** OAuth uses go-jose v4.1.7. Existing zrok OAuth session cookies still decrypt with the same configuration.
 
 CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Lower any higher value before upgrading. The metrics bridge, metrics consumer and dynamic proxy now use RabbitMQ Go client v1.17.0.
+
+CHANGE: The Node.js SDK (`@openziti/zrok2`) now requires Express `^4.22.3`, the first Express 4 release whose dependency ranges accommodate patched versions of `body-parser`, `qs`, `proxy-addr` and `path-to-regexp`.
 
 FIX: Running the Node.js SDK's tests from a checkout (`npm test` in `sdk/nodejs/sdk`) read and wrote the zrok environment in your own `~/.zrok2`, so it could overwrite or delete an existing local environment and its identity. Each test file now runs with a temporary home directory of its own, and the tests no longer touch yours. If you ran the SDK's tests before this fix and `zrok2 status` no longer shows the environment you had, enable this machine again with `zrok2 enable`. The environment whose local files were removed is still on your account. Before you release it with Release Environment in the web console, identify it by its description, host, address and creation time, and make sure it is not one you still use elsewhere: releasing an environment also releases the shares and accesses associated with it.
 
