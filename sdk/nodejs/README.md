@@ -225,16 +225,18 @@ npm run build
 ### Test
 
 ```bash
-# unit tests (no network required)
+# unit tests (no live controller required; the test fixture listens on 127.0.0.1)
 npm test
 
 # watch mode
 npm run test:watch
 ```
 
+The tests never touch your own `~/.zrok2`. Each test file runs with a temporary home directory of its own, which is removed when the file finishes.
+
 ### Integration Tests
 
-Integration tests require a live zrok2 environment:
+Integration tests require a live zrok2 controller. Each integration test file creates an account, enables an environment in its temporary home, and disables it when the file finishes:
 
 ```bash
 ZROK2_API_ENDPOINT=http://localhost:18080 \

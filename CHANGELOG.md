@@ -10,6 +10,8 @@ CHANGE: **OIDC sign-in now rejects RSA signing keys larger than 4,096 bits.** OA
 
 CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Lower any higher value before upgrading. The metrics bridge, metrics consumer and dynamic proxy now use RabbitMQ Go client v1.17.0.
 
+FIX: Running the Node.js SDK's tests from a checkout (`npm test` in `sdk/nodejs/sdk`) read and wrote the zrok environment in your own `~/.zrok2`, so it could overwrite or delete an existing local environment and its identity. Each test file now runs with a temporary home directory of its own, and the tests no longer touch yours. If you ran the SDK's tests before this fix and `zrok2 status` no longer shows the environment you had, enable this machine again with `zrok2 enable`. The environment whose local files were removed is still on your account. Before you release it with Release Environment in the web console, identify it by its description, host, address and creation time, and make sure it is not one you still use elsewhere: releasing an environment also releases the shares and accesses associated with it.
+
 ## v2.0.12
 
 CHANGE: **`zrok2 admin delete namespace` now refuses, naming the shares, while any share is running on a name in the namespace**, and when it succeeds it also releases the namespace's names, access grants and frontend mappings. Before, it removed only the namespace: shares on it were left running, its names stayed counted against their owners where nobody could see or delete them, and a frontend whose default namespace had been deleted could not be given a new default. End the running shares with `zrok2 admin delete share` first.

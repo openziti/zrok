@@ -1,5 +1,4 @@
 import {describe, it, expect, vi, beforeEach} from "vitest";
-import {enable, disable} from "../src/zrok/enable";
 import {mockRoot, disabledRoot} from "./fixtures";
 import {Environment} from "../src/zrok/environment";
 import {Configuration} from "../src/api";
@@ -20,6 +19,12 @@ vi.mock("../src/api", async (importOriginal) => {
         })),
     };
 });
+
+// with --no-isolate a worker keeps its module cache between test files, so an earlier
+// file may already have loaded enable.ts bound to the real api (the integration fixture
+// test does). load it afresh so it binds to the mock above.
+vi.resetModules();
+const {enable, disable} = await import("../src/zrok/enable");
 
 describe("enable", () => {
     it("should return existing environment when already enabled", async () => {
