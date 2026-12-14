@@ -65,6 +65,20 @@ func NewFrontend(cfg *FrontendConfig) (*Frontend, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "error loading ziti context")
 	}
+	handler, err := newFrontendHandler(cfg, zCtx)
+	if err != nil {
+		return nil, err
+	}
+	return &Frontend{
+		cfg:     cfg,
+		zCtx:    zCtx,
+		handler: handler,
+	}, nil
+}
+
+// newFrontendHandler builds the access frontend's request handler: authentication in front of a reverse proxy that
+// dials the share's service through zCtx.
+func newFrontendHandler(cfg *FrontendConfig, zCtx ziti.Context) (http.Handler, error) {
 	zDialCtx := zitiDialContext{ctx: zCtx, shrToken: cfg.ShrToken}
 	zTransport := http.DefaultTransport.(*http.Transport).Clone()
 	zTransport.DialContext = zDialCtx.Dial
@@ -75,12 +89,7 @@ func NewFrontend(cfg *FrontendConfig) (*Frontend, error) {
 	}
 	proxy.Transport = zTransport
 
-	handler := authHandler(cfg.ShrToken, util.NewRequestsWrapper(proxy), "zrok", cfg, zCtx)
-	return &Frontend{
-		cfg:     cfg,
-		zCtx:    zCtx,
-		handler: handler,
-	}, nil
+	return authHandler(cfg.ShrToken, util.NewRequestsWrapper(proxy), "zrok", cfg, zCtx), nil
 }
 
 func (h *Frontend) Run() error {
