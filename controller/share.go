@@ -192,6 +192,13 @@ func (h *shareHandler) Handle(params share.ShareParams, principal *rest_model_zr
 	})
 }
 
+func parseShareAuthScheme(authScheme string) (sdk.AuthScheme, error) {
+	if authScheme == "" {
+		return sdk.None, nil
+	}
+	return sdk.ParseAuthScheme(authScheme)
+}
+
 func (h *shareHandler) validateEnvironment(envZId string, principal *rest_model_zrok.Principal, trx *sqlx.Tx) (int, error) {
 	env, err := str.FindEnvironmentForAccount(envZId, int(principal.ID), trx)
 	if err != nil {
@@ -348,7 +355,7 @@ func (h *shareHandler) allocatePublicResources(envZId, shrToken string, frontend
 	}
 
 	// parse auth scheme
-	authScheme, err := sdk.ParseAuthScheme(params.Body.AuthScheme)
+	authScheme, err := parseShareAuthScheme(params.Body.AuthScheme)
 	if err != nil {
 		return "", nil, errors.Wrap(err, "error parsing auth scheme")
 	}
@@ -522,7 +529,7 @@ func (h *shareHandler) allocatePrivateResources(envZId, shrToken string, fronten
 	}
 
 	// parse auth scheme
-	authScheme, err := sdk.ParseAuthScheme(params.Body.AuthScheme)
+	authScheme, err := parseShareAuthScheme(params.Body.AuthScheme)
 	if err != nil {
 		return "", nil, errors.Wrap(err, "error parsing auth scheme")
 	}

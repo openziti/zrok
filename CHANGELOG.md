@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+FIX: `POST /api/v2/share` no longer fails with an empty HTTP 500 when `authScheme` is omitted. A missing or empty `authScheme` now means `none`.
+
 ## v2.0.12
 
 CHANGE: **`zrok2 admin delete namespace` now refuses, naming the shares, while any share is running on a name in the namespace**, and when it succeeds it also releases the namespace's names, access grants and frontend mappings. Before, it removed only the namespace: shares on it were left running, its names stayed counted against their owners where nobody could see or delete them, and a frontend whose default namespace had been deleted could not be given a new default. End the running shares with `zrok2 admin delete share` first.
