@@ -25,18 +25,26 @@ $ yarn build
 This command generates static content into the `build` directory and can be served using any static contents hosting service.
 
 
+### Checking the diagrams
+
+```
+$ yarn build
+$ yarn check:diagrams
+```
+
+This opens the pages with Mermaid diagrams from the production build in headless Chromium, and compares each rendered diagram with its source in the docs. It needs Node 20.11 or newer and a Chromium or Chrome on the `PATH`, or its location in `CHROMIUM`. Add `--screenshots <dir>` to keep a capture of each diagram. Run it after changing a diagram or updating Mermaid. A page with a new diagram has to be added to the list in `scripts/check-diagrams.mjs`.
+
+Docusaurus accepts any Mermaid from 11.6.0 up, so only `yarn.lock` keeps the site on Mermaid 11. Regenerating the lockfile, or running `yarn upgrade`, selects Mermaid 12, which needs Node 22.12 and draws diagrams differently.
+
 ### Cutting a new doc version
 
-New doc releases should only be cut when major revisions are coming and the current version is ready to be frozen.
-Cutting a new version will snapshot the current ./docs directory and copy it all into the ./website/versioned_docs directory based on the version that is tagged.
+New doc releases should only be cut when major revisions are coming and the current version is ready to be frozen. Cutting a new version will snapshot the current ./docs directory and copy it all into the ./website/versioned_docs directory based on the version that is tagged.
 
 ```
 $ yarn docusaurus docs:version 1.1`
 ```
 
-The default doc version that is displayed is managed in the `docusaurus.config.js` file.
-By default the last version that was cut will be displayed, but this can be overridden be updating the config to render
-the "current" doc version.
+The default doc version that is displayed is managed in the `docusaurus.config.js` file. By default the last version that was cut will be displayed, but this can be overridden be updating the config to render the "current" doc version.
 
 ```
   presets: [
