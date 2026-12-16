@@ -1,0 +1,78 @@
+# Authentication Portal Example
+#
+# Visitors sign in at /auth before they reach a web service on localhost:3000. Replace 'share.example.com' with the
+# share's host name, and set these environment variables before starting the share:
+#
+#   ZROK_PORTAL_KEY       a long random string; whoever has it can sign in as anyone
+#   ZROK_PORTAL_PASSWORD  the first password of the user 'owner'
+#   ZROK_PORTAL_USERS     the path of the file that keeps the portal's users
+
+# global config must be first
+{
+	# no listen on 2019/tcp with admin API
+	admin off
+
+	security {
+		local identity store localdb {
+			realm local
+			path {$ZROK_PORTAL_USERS}
+			user owner {
+				name Owner
+				email owner@example.com
+				password "{$ZROK_PORTAL_PASSWORD}"
+				roles authp/user
+			}
+		}
+		authentication portal zrokportal {
+			crypto default token lifetime 3600
+			crypto key sign-verify {$ZROK_PORTAL_KEY}
+			enable identity store localdb
+			# return visitors to the page they asked for
+			trust login redirect uri domain exact share.example.com path prefix /
+		}
+		authorization policy zrokpolicy {
+			set auth url /auth
+			crypto key verify {$ZROK_PORTAL_KEY}
+			allow roles authp/user
+		}
+	}
+}
+
+# Import this before every 'authenticate with' and 'authorize with', inside a 'route' block, if visitors reach the share
+# only over HTTPS. Outside a 'route' block Caddy changes the order, and believes the host a visitor claims.
+(zrok_https) {
+	vars trusted_proxy true
+	request_header -X-Forwarded-Host
+	request_header X-Forwarded-Proto https
+}
+
+# Import this after 'zrok_https', before 'authenticate with', so that too many wrong passwords from one visitor do not
+# lock out the others. Import it before 'authorize with' too if the policy has 'validate source address'.
+#
+# It takes the last address in X-Forwarded-For, which is right for a public share whose zrok frontend faces visitors
+# itself. See README.md if a load balancer stands in front of the frontend.
+(zrok_visitor_address) {
+	@visitor header_regexp visitor X-Forwarded-For ([^,\s]+)$
+	vars @visitor client_ip {re.visitor.1}
+	# an IPv6 address written without '::' stands for its /64 network
+	@visitor6 header_regexp visitor6 X-Forwarded-For (?:^|[,\s])((?:[^,:\s]+:){4})(?:[^,:\s]+:){3}[^,:\s]+$
+	vars @visitor6 client_ip {re.visitor6.1}:
+}
+
+# zrok site block
+http:// {
+	# Bind to the zrok share
+	bind {{ .ZrokBindAddress }}
+
+	route /auth* {
+		import zrok_https
+		import zrok_visitor_address
+		authenticate with zrokportal
+	}
+
+	route {
+		import zrok_https
+		authorize with zrokpolicy
+		reverse_proxy 127.0.0.1:3000
+	}
+}

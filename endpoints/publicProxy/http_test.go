@@ -6,6 +6,8 @@ import (
 	"net/url"
 	"testing"
 
+	"github.com/openziti/zrok/v2/endpoints/proxy"
+	"github.com/openziti/zrok/v2/internal/caddyfiletest"
 	"github.com/openziti/zrok/v2/internal/proxytest"
 	"github.com/openziti/zrok/v2/internal/zititest"
 	"github.com/openziti/zrok/v2/sdk/golang/sdk"
@@ -94,3 +96,17 @@ func TestPublicFrontendBackendUnreachable(t *testing.T) {
 		require.Equal(t, http.StatusBadGateway, resp.StatusCode, f.Name)
 	}
 }
+
+// caddyfileShare is a share owner's Caddyfile reached through the public frontend.
+var caddyfileShare = caddyfiletest.Kind{
+	Backend: func(path string) (caddyfiletest.Backend, error) {
+		return proxy.NewCaddyfileBackend(&proxy.CaddyfileBackendConfig{CaddyfilePath: path, Shr: &sdk.Share{Token: caddyfiletest.ShareToken}})
+	},
+	Frontend: func(zCtx *zititest.Context) (http.Handler, error) {
+		return newHandler(&Config{HostMatch: "example.com"}, zCtx, nil)
+	},
+}
+
+func TestPublicFrontendCaddyfileSignIn(t *testing.T) { caddyfiletest.SignIn(t, caddyfileShare) }
+
+func TestPublicFrontendCaddyfileThrottling(t *testing.T) { caddyfiletest.Throttling(t, caddyfileShare) }

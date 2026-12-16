@@ -19,8 +19,9 @@ import (
 	"testing"
 	"time"
 
-	"github.com/caddyserver/caddy/v2/caddyconfig/caddyfile"
 	"github.com/klauspost/compress/zstd"
+	"github.com/openziti/zrok/v2/internal/caddyfiletest"
+	"github.com/openziti/zrok/v2/internal/zititest"
 	"github.com/openziti/zrok/v2/sdk/golang/sdk"
 	"github.com/stretchr/testify/require"
 	"golang.org/x/crypto/acme"
@@ -32,41 +33,26 @@ import (
 // state is kept in a temporary home, and the local CA is never installed into a trust store.
 func startCaddyfileBackend(t *testing.T, globalOptions, siteBody string) (string, *CaddyfileBackend) {
 	t.Helper()
-	return startCaddyfileBackendAt(t, freeLoopbackAddr(t), globalOptions, siteBody)
-}
-
-// startCaddyfileBackendAt is startCaddyfileBackend for a Caddyfile that has to name its own
-// address.
-func startCaddyfileBackendAt(t *testing.T, addr, globalOptions, siteBody string) (string, *CaddyfileBackend) {
-	t.Helper()
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_DATA_HOME", filepath.Join(home, "data"))
-	t.Setenv("XDG_CONFIG_HOME", filepath.Join(home, "config"))
-
-	cfg := fmt.Sprintf(`{
-	admin off
-	persist_config off
-	skip_install_trust
-	storage file_system %s
-	log {
-		output discard
-	}
-%s}
-
-http://%s {
-	bind 127.0.0.1
-%s
-}
-`, filepath.Join(home, "storage"), globalOptions, addr, siteBody)
-	path := filepath.Join(home, "Caddyfile")
-	require.NoError(t, os.WriteFile(path, caddyfile.Format([]byte(cfg)), 0600))
-
-	backend, err := NewCaddyfileBackend(&CaddyfileBackendConfig{CaddyfilePath: path, Shr: &sdk.Share{Token: "caddyfiletest"}})
-	require.NoError(t, err)
-	require.NoError(t, backend.Run())
-	t.Cleanup(func() { _ = backend.Stop() })
+	addr := freeLoopbackAddr(t)
+	var backend *CaddyfileBackend
+	caddyfiletest.Run(t, func(path string) (caddyfiletest.Backend, error) {
+		var err error
+		backend, err = newCaddyfileTestBackend(path)
+		return backend, err
+	}, "http://"+addr, "127.0.0.1", globalOptions, siteBody)
 	return "http://" + addr, backend
+}
+
+func newCaddyfileTestBackend(path string) (*CaddyfileBackend, error) {
+	return NewCaddyfileBackend(&CaddyfileBackendConfig{CaddyfilePath: path, Shr: &sdk.Share{Token: "caddyfiletest"}})
+}
+
+// caddyfileShare is a Caddyfile share reached through 'zrok2 access private'.
+var caddyfileShare = caddyfiletest.Kind{
+	Backend: func(path string) (caddyfiletest.Backend, error) { return newCaddyfileTestBackend(path) },
+	Frontend: func(zCtx *zititest.Context) (http.Handler, error) {
+		return newFrontendHandler(&FrontendConfig{ShrToken: caddyfiletest.ShareToken}, zCtx)
+	},
 }
 
 func freeLoopbackAddr(t *testing.T) string {

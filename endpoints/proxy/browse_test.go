@@ -744,3 +744,38 @@ func TestCaddyfileBackendHidesFilesFromListings(t *testing.T) {
 		}
 	}
 }
+
+// TestCaddyfileBackendHidesFilesByPath covers 'hide' with a path: the file is left out of the
+// listing as well as refused. caddy v2.11.7 refused it and still listed its name.
+func TestCaddyfileBackendHidesFilesByPath(t *testing.T) {
+	root := t.TempDir()
+	for _, dir := range []string{"", "docs/", "with space/"} {
+		writeBrowseFile(t, root, dir+"public.txt", []byte("public"))
+		writeBrowseFile(t, root, dir+"draft.txt", []byte("secret"))
+	}
+	base, _ := startCaddyfileBackend(t, "", fmt.Sprintf("\troot * %[1]s\n\tfile_server browse {\n\t\thide %[1]s/docs/draft.txt \"%[1]s/with space/draft.txt\"\n\t}\n", root))
+
+	require.Contains(t, getListing(t, base+"/").names(), "draft.txt")
+	for _, dir := range []string{"/docs/", "/with%20space/"} {
+		require.Equal(t, []string{"public.txt"}, getListing(t, base+dir).names(), dir)
+		require.NotContains(t, string(browseGet(t, base+dir, "Accept", "application/json").body), "draft.txt")
+		require.Equal(t, http.StatusNotFound, browseGet(t, base+dir+"draft.txt").status, dir)
+	}
+}
+
+// TestListingFollowsDirectoryLinks covers a symbolic link to a directory, in a directory whose
+// name is escaped in the address: it is listed as a directory and opens.
+func TestListingFollowsDirectoryLinks(t *testing.T) {
+	root := t.TempDir()
+	writeBrowseFile(t, root, "photos/beach.txt", []byte("beach"))
+	require.NoError(t, os.Mkdir(filepath.Join(root, "with space"), 0700))
+	if err := os.Symlink(filepath.Join("..", "photos"), filepath.Join(root, "with space", "album")); err != nil {
+		t.Skipf("no symbolic links here: %v", err)
+	}
+
+	forEachDefaultListing(t, root, func(t *testing.T, base string) {
+		page := getListing(t, base+"/with%20space/")
+		require.Equal(t, []string{"album/"}, page.names())
+		require.Equal(t, []string{"beach.txt"}, getListing(t, page.resolve(t, page.entries()[0].href)).names())
+	})
+}
