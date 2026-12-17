@@ -180,7 +180,7 @@ Two working examples are in `examples/`.
 cd sdk && npm install && npm run build && cd ..
 ```
 
-Node.js 20 or 22 is required for the native OpenZiti module.
+The examples run on Node.js 20 or 22, which the native OpenZiti module requires. Building the SDK needs a newer release than 20; see [Build](#build).
 
 ### http-server
 
@@ -216,6 +216,8 @@ node dist/index.js pastefrom <shareToken>
 
 ### Build
 
+Use Node.js 22.18 or later, 24.11 or later, or 26 or later to build the SDK. The repository's `.nvmrc` selects Node.js 20, so switch versions first if you use it. Applications that use the built SDK can still run on Node.js 20 or 22.
+
 ```bash
 cd sdk
 npm install
@@ -225,14 +227,14 @@ npm run build
 ### Test
 
 ```bash
-# unit tests (no live controller required; the test fixture listens on 127.0.0.1)
+# unit and build tests (no live controller required; the test fixture listens on 127.0.0.1)
 npm test
 
 # watch mode
 npm run test:watch
 ```
 
-The tests never touch your own `~/.zrok2`. Each test file runs with a temporary home directory of its own, which is removed when the file finishes.
+The tests never touch your own `~/.zrok2`. Each test file runs with a temporary home directory of its own, which is removed when the file finishes. The build tests run the project's build on a temporary copy, which takes about half a minute, and leave your `dist` alone.
 
 ### Integration Tests
 
