@@ -5,18 +5,12 @@
 import {describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi} from "vitest";
 import {isolatedHome} from "./isolatedHome";
 import {isolatedRootDir, resetIsolatedRoot} from "./fixtures";
+import {cleanupRoot, createEnabledRoot} from "./integration/setup";
+import {loadRoot} from "../src/zrok/environment";
 import * as fs from "node:fs";
 import * as http from "node:http";
 import {AddressInfo} from "node:net";
 import * as path from "node:path";
-
-// with --no-isolate a worker keeps both its module mocks and its module cache between
-// test files. other files mock ../src/api, and enable.test.ts mocks the api enable.ts
-// uses, so drop any such mock and load the fixture and the sdk modules it uses afresh.
-vi.unmock("../src/api");
-vi.resetModules();
-const {cleanupRoot, createEnabledRoot} = await import("./integration/setup");
-const {loadRoot} = await import("../src/zrok/environment");
 
 type Request = {url: string; token: string | undefined; body: any};
 

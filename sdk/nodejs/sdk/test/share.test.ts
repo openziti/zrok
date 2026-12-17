@@ -1,6 +1,6 @@
 import {describe, it, expect, vi, beforeEach} from "vitest";
 import {createShare, deleteShare, releaseReservedShare, modifyShare, getShareDetail, toApiBackendMode} from "../src/zrok/share";
-import {mockRoot, disabledRoot} from "./fixtures";
+import {mockRoot, disabledRoot, apiCalls} from "./fixtures";
 import {
     ShareRequest,
     Share,
@@ -89,8 +89,7 @@ const basicAuthRequest = (basicAuth: string[]): ShareRequest => {
     return req;
 };
 
-const sentShareBodies = (): any[] =>
-    vi.mocked(ShareApi).mock.results.flatMap(result => (result.value as any).share.mock.calls.map((call: any[]) => call[0].body));
+const sentShareBodies = (): any[] => apiCalls(ShareApi, "share").map(call => call[0].body);
 
 describe("createShare basic authentication", () => {
     beforeEach(() => {
@@ -136,6 +135,7 @@ describe("deleteShare", () => {
         let root = mockRoot();
         let shr = new Share("token-to-delete", ["https://endpoint.zrok.io"]);
         await expect(deleteShare(root, shr)).resolves.not.toThrow();
+        expect(apiCalls(ShareApi, "unshare")).toContainEqual([{body: {envZId: "test-zid", shareToken: "token-to-delete"}}]);
     });
 });
 
@@ -144,6 +144,7 @@ describe("releaseReservedShare", () => {
         let root = mockRoot();
         let shr = new Share("reserved-token", []);
         await expect(releaseReservedShare(root, shr)).resolves.not.toThrow();
+        expect(apiCalls(ShareApi, "unshare")).toContainEqual([{body: {envZId: "test-zid", shareToken: "reserved-token"}}]);
     });
 });
 
@@ -158,6 +159,9 @@ describe("modifyShare", () => {
         await expect(
             modifyShare(root, "token", ["user@add.com"], ["user@remove.com"])
         ).resolves.not.toThrow();
+        expect(apiCalls(ShareApi, "updateShare")).toContainEqual([
+            {body: {shareToken: "token", addAccessGrants: ["user@add.com"], removeAccessGrants: ["user@remove.com"]}},
+        ]);
     });
 });
 

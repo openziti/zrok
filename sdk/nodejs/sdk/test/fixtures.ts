@@ -5,6 +5,8 @@ import {rootDir} from "../src/zrok/paths";
 import {isolatedHome} from "./isolatedHome";
 import * as fs from "node:fs";
 
+// the default api endpoint is under .invalid, which never resolves, so a call that gets
+// past a test's mocks fails instead of reaching a real host.
 export const mockRoot = (opts?: {
     token?: string;
     zId?: string;
@@ -14,7 +16,7 @@ export const mockRoot = (opts?: {
     let env = new Environment(
         opts?.token || "test-token",
         opts?.zId || "test-zid",
-        opts?.apiEndpoint || "https://test.zrok.io",
+        opts?.apiEndpoint || "https://zrok.invalid",
     );
     let metadata = new Metadata("v0.4", isolatedRootDir());
     let root = new Root(metadata, env, opts?.config);
@@ -29,6 +31,12 @@ export const mockRoot = (opts?: {
 
     return root;
 }
+
+// the arguments of every call made so far to one method of an api class that the test file
+// mocks with vi.mock("../src/api"). it shows that the mock handled a call whose result
+// says nothing about where the call went.
+export const apiCalls = (api: unknown, method: string): any[][] =>
+    vi.mocked(api as any).mock.results.flatMap((result: any) => result.value[method]?.mock.calls ?? []);
 
 export const disabledRoot = (): Root => {
     let metadata = new Metadata("v0.4", isolatedRootDir());

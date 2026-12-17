@@ -1,7 +1,8 @@
 import {describe, it, expect, vi, beforeEach} from "vitest";
-import {mockRoot, disabledRoot} from "./fixtures";
+import {enable, disable} from "../src/zrok/enable";
+import {mockRoot, disabledRoot, apiCalls} from "./fixtures";
 import {Environment} from "../src/zrok/environment";
-import {Configuration} from "../src/api";
+import {Configuration, EnvironmentApi} from "../src/api";
 
 vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
@@ -20,12 +21,6 @@ vi.mock("../src/api", async (importOriginal) => {
     };
 });
 
-// with --no-isolate a worker keeps its module cache between test files, so an earlier
-// file may already have loaded enable.ts bound to the real api (the integration fixture
-// test does). load it afresh so it binds to the mock above.
-vi.resetModules();
-const {enable, disable} = await import("../src/zrok/enable");
-
 describe("enable", () => {
     it("should return existing environment when already enabled", async () => {
         let root = mockRoot({token: "existing-token", zId: "existing-zid"});
@@ -38,7 +33,7 @@ describe("enable", () => {
         let root = disabledRoot();
         // mock client() to return a valid configuration
         root.client = vi.fn().mockResolvedValue(
-            new Configuration({basePath: "https://api-v2.zrok.io/api/v2"})
+            new Configuration({basePath: "https://zrok.invalid/api/v2"})
         );
         // mock setEnvironment and saveZitiIdentityNamed
         root.setEnvironment = vi.fn();
@@ -73,6 +68,7 @@ describe("disable", () => {
         let root = mockRoot();
         root.deleteEnvironment = vi.fn();
         await disable(root);
+        expect(apiCalls(EnvironmentApi, "disable")).toContainEqual([{body: {identity: "test-zid"}}]);
         expect(root.deleteEnvironment).toHaveBeenCalled();
     });
 });
