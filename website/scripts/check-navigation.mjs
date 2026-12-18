@@ -10,8 +10,9 @@
 // first case depends on the rule for it in src/css/custom.css.
 //
 // The search widget is opened, queried and closed with every Algolia request answered by a local fixture. Every
-// other host is unresolvable, so the result does not depend on the network and nothing reaches Algolia. Set
-// CHROMIUM to the browser binary if it is not found on the PATH.
+// other host is unresolvable, so the result does not depend on the network and nothing reaches Algolia. The widget
+// keeps its query in the page's address, so the check also follows a query into the address and back out of one.
+// Set CHROMIUM to the browser binary if it is not found on the PATH.
 //
 //   --build DIR          check another build directory
 
@@ -28,6 +29,8 @@ const PAGE = '/docs/zrok/intro/';
 // the Algolia application and index in docusaurus.config.ts.
 const ALGOLIA = { appId: 'CO73R59OLO', indexName: 'zrok' };
 const QUERY = 'zrokfixture';
+// a query with characters that the search widget's address has to encode.
+const ROUTED = 'zrokfixture & [1] = 50%';
 const FIXTURE = { title: 'Local search fixture', url: '/docs/zrok/get-started/' };
 
 // ---- input ----
@@ -203,12 +206,32 @@ async function search(page, browser, size) {
         }
         return problems;
     });
-    await step(page, name('Escape closes the search'), async () => {
+    await step(page, name('the query is written to the address'), async () => {
+        await page.until(`location.search === ${JSON.stringify(`?query=${QUERY}`)}`, `'?query=${QUERY}' in the address`, 3000);
+        return [];
+    });
+    await step(page, name('Escape closes the search and clears the address'), async () => {
         await press(page, 'Escape', 'Escape', 27);
         await page.until(`!${INPUT} && document.body.style.overflow === ''`, 'the search to close', 3000);
+        await page.until(`location.search === ''`, 'the query to leave the address', 3000);
         return [];
     });
     if (size !== 'desktop') return;
+    // the widget's router reads and writes the address with qs, which has to encode and decode the query exactly.
+    await step(page, name('an address with a query opens the search with it, and typing updates the address'), async () => {
+        const encoded = (q) => `?query=${encodeURIComponent(q)}`;
+        await page.send('Page.navigate', { url: page.origin + PAGE + encoded(ROUTED) });
+        await page.until(`location.pathname === ${JSON.stringify(PAGE)} && document.documentElement.dataset.hasHydrated === 'true'`, 'the page');
+        const at = await point(page, 'button.DocSearch-Button');
+        if (!at) return ['no search button'];
+        await click(page, at);
+        await page.until(`${INPUT}?.value === ${JSON.stringify(ROUTED)}`, `the search box to hold '${ROUTED}'`, 5000);
+        await page.send('Input.insertText', { text: '1' });
+        await page.until(`location.search === ${JSON.stringify(encoded(ROUTED + '1'))}`, `'${encoded(ROUTED + '1')}' in the address`, 3000);
+        await press(page, 'Escape', 'Escape', 27);
+        await page.until(`!${INPUT}`, 'the search to close', 3000);
+        return [];
+    });
     await step(page, name('Ctrl+K opens the search and Escape closes it'), async () => {
         await press(page, 'k', 'KeyK', 75, 2);
         await page.until(`document.activeElement === ${INPUT}`, 'the search box to take focus', 5000);
