@@ -11,6 +11,7 @@
     "clear": "docusaurus clear",
     "serve": "docusaurus serve",
     "check:diagrams": "node scripts/check-diagrams.mjs",
+    "check:navigation": "node scripts/check-navigation.mjs",
     "write-translations": "docusaurus write-translations",
     "write-heading-ids": "docusaurus write-heading-ids"
   },

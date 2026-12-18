@@ -36,6 +36,15 @@ This opens the pages with Mermaid diagrams from the production build in headless
 
 Docusaurus accepts any Mermaid from 11.6.0 up, so only `yarn.lock` keeps the site on Mermaid 11. Regenerating the lockfile, or running `yarn upgrade`, selects Mermaid 12, which needs Node 22.12 and draws diagrams differently.
 
+### Checking keyboard navigation and search
+
+```
+$ yarn build
+$ yarn check:navigation
+```
+
+This opens a docs page from the production build in headless Chromium, at a desktop and a narrow size, with the same requirements as the diagram check. It presses Tab with the page's scripts blocked and again after hydration, and expects a focus ring each time, including after a click in the text; a mouse click must leave no ring. It then opens the search, enters a query and closes it, with every Algolia request answered by a local fixture, so nothing reaches Algolia. Run it after updating Docusaurus or the NetFoundry theme, or after changing focus styles in `src/css/custom.css`.
+
 ### Cutting a new doc version
 
 New doc releases should only be cut when major revisions are coming and the current version is ready to be frozen. Cutting a new version will snapshot the current ./docs directory and copy it all into the ./website/versioned_docs directory based on the version that is tagged.

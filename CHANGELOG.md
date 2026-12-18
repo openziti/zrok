@@ -56,6 +56,8 @@ CHANGE: Directory listings now carry the zrok rocket and use the template from C
 
 CHANGE: The documentation site now draws its diagrams with Mermaid 11.17.2, which brings current versions of the libraries that sanitize and lay out diagrams. In light mode, sequence diagrams have darker participant outlines, lifelines and group borders.
 
+CHANGE: The documentation site is now built with Docusaurus 3.10.2. Page content, addresses and redirects are unchanged. Sidebar entries no longer show their title as a tooltip, and the folder icon on category cards may be drawn in a plain text style on some systems.
+
 FIX: Running the Node.js SDK's tests from a checkout (`npm test` in `sdk/nodejs/sdk`) read and wrote the zrok environment in your own `~/.zrok2`, so it could overwrite or delete an existing local environment and its identity. Each test file now runs with a temporary home directory of its own, and the tests no longer touch yours. If you ran the SDK's tests before this fix and `zrok2 status` no longer shows the environment you had, enable this machine again with `zrok2 enable`. The environment whose local files were removed is still on your account. Before you release it with Release Environment in the web console, identify it by its description, host, address and creation time, and make sure it is not one you still use elsewhere: releasing an environment also releases the shares and accesses associated with it.
 
 ## v2.0.12

@@ -248,3 +248,13 @@ a code {
 .getting-started-cards a:hover {
     text-decoration: none; /* Removes the underline from links */
 }
+
+/* Keyboard focus before hydration. The NetFoundry theme hides focus rings on a body without
+   `navigation-with-keyboard`, a class its script adds when Tab is pressed. Docusaurus 3.10 no longer
+   renders that class on the server, so until the script runs, or without JavaScript, Tab showed no ring.
+   This brings back the browser's ring wherever it judges focus should be visible, which is not after a
+   pointer click. `html` outranks the theme's rule, which comes later in the bundle. Checked by
+   `yarn check:navigation`. */
+html body:not(.navigation-with-keyboard) :not(input):focus-visible {
+    outline: revert;
+}
