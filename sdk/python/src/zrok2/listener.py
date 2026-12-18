@@ -10,9 +10,11 @@ class Listener():
     def __init__(self, shrToken: str, root: Root):
         self.shrToken = shrToken
         self.root = root
-        ztx = openziti.load(
+        loaded = openziti.load(
             self.root.ZitiIdentityNamed(
                 self.root.EnvironmentIdentityName()))
+        # openziti 1.7+ returns (ZitiContext, err); older versions return ZitiContext.
+        ztx = loaded[0] if isinstance(loaded, tuple) else loaded
         self.__server = ztx.bind(self.shrToken)
 
     def __enter__(self) -> openziti.zitisock.ZitiSocket:
