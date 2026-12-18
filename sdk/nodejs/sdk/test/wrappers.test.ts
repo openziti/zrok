@@ -34,7 +34,8 @@ import {
     PROXY_BACKEND_MODE,
 } from "../src/zrok/model";
 
-describe("withShare", () => {
+// not concurrent: the tests share the mocks above, and one checks that a mock was not called.
+describe("withShare", {concurrent: false}, () => {
     beforeEach(() => {
         vi.clearAllMocks();
         mockCreateShare.mockResolvedValue(new Share("test-token", ["https://test.zrok.io"]));

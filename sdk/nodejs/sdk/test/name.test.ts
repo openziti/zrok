@@ -7,7 +7,7 @@ vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        ShareApi: vi.fn().mockImplementation(() => ({
+        ShareApi: vi.fn().mockImplementation(function () { return {
             createShareName: vi.fn().mockResolvedValue(undefined),
             deleteShareName: vi.fn().mockResolvedValue(undefined),
             listAllNames: vi.fn().mockResolvedValue([
@@ -42,10 +42,10 @@ vi.mock("../src/api", async (importOriginal) => {
                     description: "a custom namespace",
                 },
             ]),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
-        })),
+        }; }),
     };
 });
 

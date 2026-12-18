@@ -6,7 +6,7 @@ vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
             listShares: vi.fn().mockResolvedValue({
                 shares: [
@@ -40,7 +40,7 @@ vi.mock("../src/api", async (importOriginal) => {
                     },
                 ],
             }),
-        })),
+        }; }),
     };
 });
 

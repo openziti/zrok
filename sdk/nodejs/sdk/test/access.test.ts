@@ -8,16 +8,16 @@ vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        ShareApi: vi.fn().mockImplementation(() => ({
+        ShareApi: vi.fn().mockImplementation(function () { return {
             access: vi.fn().mockResolvedValue({
                 frontendToken: "frontend-token-123",
                 backendMode: "proxy",
             }),
             unaccess: vi.fn().mockResolvedValue(undefined),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
-        })),
+        }; }),
     };
 });
 

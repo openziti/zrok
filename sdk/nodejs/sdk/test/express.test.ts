@@ -96,7 +96,9 @@ const post = (path: string, contentType: string, body: Buffer, headers: Record<s
         body,
     ]);
 
-describe("express adapter", () => {
+// not concurrent: the tests spy on the same native functions, and listen() changes node's
+// http prototypes for the whole process until afterEach puts them back.
+describe("express adapter", {concurrent: false}, () => {
     it("listens on the share token and answers a routed request with its parameters and query", async () => {
         const app = express(new Share("express-share-token", undefined));
         app.get("/items/:id", (req, res) => {

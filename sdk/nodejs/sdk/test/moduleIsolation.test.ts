@@ -27,8 +27,8 @@ const script = `
                 return [...specs].sort((a, b) => files.indexOf(a.moduleId) - files.indexOf(b.moduleId));
             }
         }
-        const vitest = await startVitest("test", files, {
-            watch: false, isolate: false, minWorkers: 1, maxWorkers: 1,
+        const vitest = await startVitest(files, {
+            watch: false, isolate: false, maxWorkers: 1,
             sequence: {sequencer: Sequencer}, reporters: ["default", "json"], outputFile: {json: report},
         });
         await vitest.close();
@@ -96,7 +96,7 @@ const runInOneWorker = async (files: string[]): Promise<Report> => {
     return report;
 };
 
-describe.sequential("suites that share a worker", () => {
+describe("suites that share a worker", {concurrent: false}, () => {
     it.each([
         ["path order", suites],
         ["reverse path order", [...suites].reverse()],

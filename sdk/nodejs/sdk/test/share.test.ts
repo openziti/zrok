@@ -24,15 +24,15 @@ vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        ShareApi: vi.fn().mockImplementation(() => ({
+        ShareApi: vi.fn().mockImplementation(function () { return {
             share: vi.fn().mockResolvedValue({
                 shareToken: "test-share-token",
                 frontendProxyEndpoints: ["https://test.share.zrok.io"],
             }),
             unshare: vi.fn().mockResolvedValue(undefined),
             updateShare: vi.fn().mockResolvedValue(undefined),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
             getShareDetail: vi.fn().mockResolvedValue({
                 shareToken: "detail-token",
@@ -46,7 +46,7 @@ vi.mock("../src/api", async (importOriginal) => {
                 createdAt: 1000,
                 updatedAt: 2000,
             }),
-        })),
+        }; }),
     };
 });
 
@@ -91,7 +91,8 @@ const basicAuthRequest = (basicAuth: string[]): ShareRequest => {
 
 const sentShareBodies = (): any[] => apiCalls(ShareApi, "share").map(call => call[0].body);
 
-describe("createShare basic authentication", () => {
+// not concurrent: the tests count the calls to the one mocked ShareApi, and clear them first.
+describe("createShare basic authentication", {concurrent: false}, () => {
     beforeEach(() => {
         vi.mocked(ShareApi).mockClear();
     });

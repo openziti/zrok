@@ -216,7 +216,7 @@ node dist/index.js pastefrom <shareToken>
 
 ### Build
 
-Use Node.js 22.18 or later, 24.11 or later, or 26 or later to build the SDK. The repository's `.nvmrc` selects Node.js 20, so switch versions first if you use it. Applications that use the built SDK can still run on Node.js 20 or 22.
+Use Node.js 22.18 or later, 24.11 or later, or 26 or later to build the SDK and run its tests. The repository's `.nvmrc` selects Node.js 20, so switch versions first if you use it. Applications that use the built SDK can still run on Node.js 20 or 22.
 
 ```bash
 cd sdk

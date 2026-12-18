@@ -16,7 +16,7 @@ type Request = {url: string; token: string | undefined; body: any};
 
 const identityCfg = '{"ztAPI":"https://fake.invalid","id":{"key":"fake"}}';
 
-describe.sequential("integration fixture", () => {
+describe("integration fixture", {concurrent: false}, () => {
     let server: http.Server;
     let endpoint: string;
     let requests: Request[] = [];
@@ -104,6 +104,7 @@ describe.sequential("integration fixture", () => {
     it("should remove the root directory when nothing else is in it", async () => {
         let root = await createEnabledRoot(endpoint, "account-token");
         await cleanupRoot(root);
+        expect(requests.map((r) => r.url)).toContain("/api/v2/disable");
         expect(fs.existsSync(isolatedRootDir())).toBe(false);
         expect(fs.existsSync(isolatedHome())).toBe(true);
     });

@@ -139,7 +139,7 @@ describe("defaultRoot", () => {
 // these tests read and write the sdk's real environment files. each test file has its
 // own disposable home (test/isolatedHome.ts); the tests below run in order because
 // they share that home's .zrok2 directory.
-describe.sequential("environment files", () => {
+describe("environment files", {concurrent: false}, () => {
     beforeEach(() => resetIsolatedRoot());
     afterEach(() => resetIsolatedRoot());
 

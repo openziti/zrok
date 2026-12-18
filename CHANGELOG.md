@@ -48,7 +48,7 @@ CHANGE: **OIDC sign-in now rejects RSA signing keys larger than 4,096 bits.** OA
 
 CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Lower any higher value before upgrading. The metrics bridge, metrics consumer and dynamic proxy now use RabbitMQ Go client v1.17.0.
 
-CHANGE: **Building the Node.js SDK from source no longer supports Node.js 20.** The SDK build now uses tsup 9 and esbuild 0.28. Use Node.js 22.18 or later on the 22.x line, 24.11 or later on the 24.x line, or version 26 or later. Applications using the built SDK can continue to run on Node.js 20 or 22.
+CHANGE: **Node.js 20 is no longer supported for building or testing the Node.js SDK.** The SDK build now uses tsup 9 and esbuild 0.28, and its tests use Vitest 5. Use Node.js 22.18 or later on the 22.x line, 24.11 or later on the 24.x line, or version 26 or later. Applications using the built SDK can continue to run on Node.js 20 or 22.
 
 CHANGE: The Node.js SDK (`@openziti/zrok2`) now requires Express `^4.22.3`, the first Express 4 release whose dependency ranges accommodate patched versions of `body-parser`, `qs`, `proxy-addr` and `path-to-regexp`.
 

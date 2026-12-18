@@ -8,16 +8,16 @@ vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        EnvironmentApi: vi.fn().mockImplementation(() => ({
+        EnvironmentApi: vi.fn().mockImplementation(function () { return {
             enable: vi.fn().mockResolvedValue({
                 identity: "new-ziti-identity",
                 cfg: '{"ztAPI":"https://ctrl.zrok.io"}',
             }),
             disable: vi.fn().mockResolvedValue(undefined),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
-        })),
+        }; }),
     };
 });
 
