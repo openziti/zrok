@@ -36,7 +36,8 @@
   },
   "resolutions": {
     "@netfoundry/docusaurus-theme/**/ai": "5.0.222",
-    "**/@docusaurus/mdx-loader/image-size": "2.1.0"
+    "**/@docusaurus/mdx-loader/image-size": "2.1.0",
+    "@docusaurus/theme-mermaid/mermaid": "^11.17.2"
   },
   "browserslist": {
     "production": [

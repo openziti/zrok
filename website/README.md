@@ -34,7 +34,7 @@ $ yarn check:diagrams
 
 This opens the pages with Mermaid diagrams from the production build in headless Chromium, and compares each rendered diagram with its source in the docs. It needs Node 20.11 or newer and a Chromium or Chrome on the `PATH`, or its location in `CHROMIUM`. Add `--screenshots <dir>` to keep a capture of each diagram. Run it after changing a diagram or updating Mermaid. A page with a new diagram has to be added to the list in `scripts/check-diagrams.mjs`.
 
-Docusaurus accepts any Mermaid from 11.6.0 up, so only `yarn.lock` keeps the site on Mermaid 11. Regenerating the lockfile, or running `yarn upgrade`, selects Mermaid 12, which needs Node 22.12 and draws diagrams differently.
+Docusaurus accepts any Mermaid from 11.6.0 up. Mermaid 13 installs on the site's Node 20, so without a guard a regenerated lockfile or `yarn upgrade` would move the site to a new Mermaid major with no error. A resolution keeps it on Mermaid 11; see [Resolutions](#resolutions).
 
 ### Checking keyboard navigation and search
 
@@ -56,10 +56,11 @@ This opens the production build in headless Chromium, with the same requirements
 
 ### Resolutions
 
-`package.json` holds two packages below the newest release their dependents accept. Both are `resolutions`, so `yarn upgrade` and a regenerated lockfile keep them.
+`package.json` holds three packages below the newest release their dependents accept. All three are `resolutions`, so `yarn upgrade` and a regenerated lockfile keep them.
 
 - **`ai` 5.0.222**, for the NetFoundry theme. Later 5.0 releases depend on `undici` 5, which has unfixed advisories. The site installs `ai` for the theme but does not bundle it. Remove the resolution when the theme no longer depends on `ai` 5, or when an `ai` release in the theme's range no longer depends on a vulnerable `undici`. Yarn reports `ai`'s `zod` peer as unmet because of the resolution. `zod` is installed beside `ai` and satisfies it.
 - **`image-size` 2.1.0**, for Docusaurus's MDX loader. Later releases need Node 22, and the site builds on Node 20. Remove the resolution when the site builds on Node 22 or later.
+- **`mermaid` `^11.17.2`**, for `@docusaurus/theme-mermaid`, which accepts any release from 11.6.0. It keeps diagrams on the Mermaid 11 line and lets Yarn take later 11.x releases. Mermaid 12 changes diagram layout and colours and needs Node 22.12. Mermaid 13 splits Mermaid into separate packages and has not been tried with the site. Remove the resolution when the site moves to a newer Mermaid major on purpose, after `yarn check:diagrams` and a comparison of the rendered diagrams, or when the theme's own range excludes the majors the site has not adopted.
 
 ### Licences
 
