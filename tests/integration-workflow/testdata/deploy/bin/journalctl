@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# stands in for journalctl in the deployment script tests: every unit's journal carries the credentials the services
+# were given, a session token, a JWT and a would-be workflow command. lines an earlier instance logged
+# ($FAKE_STATE/earlier-journal, at the start of 1970) appear unless '--since @<time>' is after them.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "journalctl $*"
+since=""
+while (( $# )); do
+    [[ "$1" == "--since" ]] && since="${2#@}"
+    shift
+done
+if [[ -f "${FAKE_STATE}/earlier-journal" ]] && ! [[ "${since}" =~ ^[0-9]+$ && "${since}" -gt 1000 ]]; then
+    cat "${FAKE_STATE}/earlier-journal"
+fi
+echo "Dec 19 12:00:00 runner fake[1]: unit started"
+mapfile -t secrets <<< "$(fake_service_secrets)"
+fake_leak "${secrets[@]}"
+fake_command_line

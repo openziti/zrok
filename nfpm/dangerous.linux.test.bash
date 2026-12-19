@@ -10,7 +10,7 @@
 # Use --pkg-dir to skip building and install pre-built packages instead.
 #
 # Usage:
-#   linux.test.bash --ziti-version <version> [--source-dir <dir>] [--pkg-dir <dir>] [--keep]
+#   dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [--pkg-dir <dir>] [--keep]
 #
 # Options:
 #   --ziti-version <version>  Ziti package version to install (e.g., 2.0.0, 2.0.0-rc5)
@@ -18,6 +18,8 @@
 #                             script location)
 #   --pkg-dir <dir>           use pre-built packages from <dir> (skip building)
 #   --keep                    keep the test instance running on exit (for inspection)
+#   --only-clean              tear down a kept instance and exit
+#   --diagnostics             print each service's state, redacted, and exit
 #
 # Environment variables:
 #   ZITIPAX_DEB   Override the Debian repo (default: zitipax-openziti-deb-stable)
@@ -25,40 +27,50 @@
 #
 # Examples:
 #   # Build packages and test (typical CI workflow):
-#   bash linux.test.bash --ziti-version 2.0.0
+#   bash dangerous.linux.test.bash --ziti-version 2.0.0
 #
 #   # Use pre-built packages (typical local workflow):
-#   bash linux.test.bash --ziti-version 2.0.0 --pkg-dir ./dist
+#   bash dangerous.linux.test.bash --ziti-version 2.0.0 --pkg-dir ./dist
 #
 #   # Install a pre-release from the test repo:
-#   ZITIPAX_DEB=zitipax-openziti-deb-test bash linux.test.bash --ziti-version 2.0.0-rc5
+#   ZITIPAX_DEB=zitipax-openziti-deb-test bash dangerous.linux.test.bash --ziti-version 2.0.0-rc5
 #
 #   # Explicit source dir:
-#   bash linux.test.bash --ziti-version 2.0.0 --source-dir ~/src/zrok
+#   bash dangerous.linux.test.bash --ziti-version 2.0.0 --source-dir ~/src/zrok
 #
 #   # Capture output to a log and preserve the exit code:
-#   bash linux.test.bash --ziti-version 2.0.0 </dev/null 2>&1 | tee /tmp/test.log; echo "exit: ${PIPESTATUS[0]}"
+#   bash dangerous.linux.test.bash --ziti-version 2.0.0 </dev/null 2>&1 | tee /tmp/test.log; echo "exit: ${PIPESTATUS[0]}"
 #   # NOTE: |& (or 2>&1 |) pipes both streams to tee, but the shell reports
 #   # tee's exit code (always 0). Use ${PIPESTATUS[0]} to get the script's exit.
+#
+# Credentials: the script generates the Ziti and zrok2 admin secrets, the database password and InfluxDB
+# credentials it passes to zrok2-bootstrap.bash, and the test account's password, and prints none of them, nor the
+# account tokens it receives. Its own messages pass through redact, which hides each registered credential, Ziti
+# session tokens and JWTs; the output of every command it runs and every diagnostic is redacted as well, and
+# prefixed so that no line of it can act as a workflow command. On a GitHub runner (GITHUB_ACTIONS=true) each
+# credential is also registered for masking as soon as it is known. Journals are shown only within the run that set
+# up the instance, from where it began, where every credential they may carry is known; --diagnostics shows unit
+# state alone. The Ziti CLI logins use configuration directories of their own, and temporary files holding
+# credentials are removed on exit. Shell tracing is off because it would print every secret as it is used.
 
 set -o errexit
 set -o nounset
 set -o pipefail
 set -o errtrace
-set -o xtrace
 
 # Handle --help/-h before anything else (no sudo, no traps needed)
 for _arg in "$@"; do
     case "$_arg" in
         --help|-h)
             cat <<'EOF'
-Usage: linux.test.bash --ziti-version <version> [--source-dir <dir>] [--pkg-dir <dir>] [--keep]
+Usage: dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [--pkg-dir <dir>] [--keep]
 
   --ziti-version <version>  Ziti package version to install from APT (e.g., 2.0.0)
   --source-dir <dir>        zrok source tree (default: auto-detected)
   --pkg-dir <dir>           use pre-built packages (skip building)
   --keep                    keep the test instance running on exit (for inspection)
   --only-clean              run cleanup only (tear down a kept instance) and exit
+  --diagnostics             print each service's state, redacted, and exit
 
 State from a prior run is always destroyed at the start. By default, the
 test also cleans up on exit. Use --keep to leave services running for
@@ -77,14 +89,134 @@ if ! sudo -v; then
 fi
 
 # ============================================================
+# Credentials
+# ============================================================
+
+# every credential the script generates or reads is registered here as soon as it is known, before anything uses
+# it. on a GitHub runner, registering also masks it: the command goes to the descriptor saved below, so it reaches
+# the runner from inside a command substitution too. elsewhere nothing is printed.
+exec {_mask_fd}>&1
+_secrets=()
+
+# the last command of a pipeline runs in this shell, so that redact_stream, at the end of one, registers what a
+# command hands over (redacted --registering) where the rest of the script, and its later diagnostics, see it
+shopt -s lastpipe
+
+register_secret() {
+    local _value _line _known
+    for _value in "$@"; do
+        while IFS= read -r _line; do
+            [[ -n "${_line}" ]] || continue
+            for _known in "${_secrets[@]}"; do
+                [[ "${_known}" != "${_line}" ]] || continue 2
+            done
+            _secrets+=("${_line}")
+            [[ "${GITHUB_ACTIONS:-}" != "true" ]] || printf '::add-mask::%s\n' "${_line}" >&"${_mask_fd}"
+        done <<< "${_value}"
+    done
+}
+
+# redacted whatever their value: the session token 'ziti edge login' prints, and JWTs such as enrollment tokens
+_redact_patterns=('Token:[[:space:]]+[^[:space:]]+' 'eyJ[[:alnum:]_-]+[.][[:alnum:]_-]+[.][[:alnum:]_-]*')
+
+# redact <text>: sets _redacted to the text with every registered credential and pattern match replaced
+redact() {
+    local _text="$1" _secret _re _match _before _out
+    for _secret in "${_secrets[@]}"; do
+        _text="${_text//"${_secret}"/[redacted]}"
+    done
+    for _re in "${_redact_patterns[@]}"; do
+        _out=""
+        while [[ "${_text}" =~ ${_re} ]]; do
+            _match="${BASH_REMATCH[0]}"
+            _before="${_text%%"${_match}"*}"
+            _out+="${_before}[redacted]"
+            _text="${_text:$(( ${#_before} + ${#_match} ))}"
+        done
+        _text="${_out}${_text}"
+    done
+    _redacted="${_text}"
+}
+
+# redact_stream: copies its input with every line redacted and prefixed, so that no line a command prints can act as
+# a workflow command. it fails at the first line it cannot write. under 'redacted --registering', a line that is
+# exactly a mask command registers its value, in this shell, instead of being copied.
+redact_stream() {
+    local _line
+    while IFS= read -r _line || [[ -n "${_line}" ]]; do
+        if (( ${_registering:-0} )) && [[ "${_line}" == ::add-mask::?* ]]; then
+            register_secret "${_line#::add-mask::}"
+            continue
+        fi
+        redact "${_line}"
+        printf '    | %s\n' "${_redacted}" || return
+    done
+}
+
+# redacted [--registering] <command...>: runs a command with both output streams passed through redact_stream to
+# standard output. it returns the command's status or, when the command succeeded, the redaction's, so that output
+# that could not be redacted and written fails the step rather than passing unseen. the command runs where errexit
+# does not apply, so pass a single command, not a sequence. --registering is for the canary alone: it creates an
+# account and hands the account's token over as a mask command, on a runner or not, so that it is redacted from
+# everything shown afterwards and masked on a runner.
+redacted() {
+    local _registering=0 _status=0 _statuses
+    if [[ "${1:-}" == --registering ]]; then
+        _registering=1
+        shift
+    fi
+    { "$@" 2>&1; } | redact_stream || {
+        _statuses=("${PIPESTATUS[@]}")
+        _status="${_statuses[0]}"
+        (( _status )) || _status="${_statuses[1]}"
+    }
+    return "${_status}"
+}
+
+# the zrok2 controller configuration zrok2-bootstrap.bash writes
+ZROK2_ETC=/etc/zrok2
+
+# whether every credential a service's journal may carry is registered, and where this instance's journal begins.
+# only a run knows both: it generated the secrets, registered every account token and the test password, and set
+# _journal_since. a separate invocation, such as --diagnostics, can read the controller configuration back but not
+# the accounts' credentials or the boundary, so it never shows a journal.
+_credentials_known=0
+
+# reads back the credentials in the controller configuration: the admin secrets, the Ziti password, the database
+# password in the store path, and the InfluxDB token and password. diagnostics redact the status they show with them,
+# and on a runner they stay masked for the rest of the job.
+collect_config_secrets() {
+    local _values _kind _value
+    # shellcheck disable=SC2016
+    _values="$(sudo awk '
+        function unquote(v) { sub(/[[:space:]]+$/, "", v); if (v ~ /^".*"$/) v = substr(v, 2, length(v) - 2); return v }
+        /^[^[:space:]#]/ { section = $0; sub(/:.*/, "", section); secrets = 0 }
+        section == "admin" && /^[[:space:]]+secrets:[[:space:]]*$/ { secrets = 1; next }
+        secrets && /^[[:space:]]+-[[:space:]]*[^[:space:]]/ { v = $0; sub(/^[[:space:]]+-[[:space:]]*/, "", v); print "admin", unquote(v); next }
+        secrets && /^[[:space:]]+[^[:space:]-]/ { secrets = 0 }
+        /^[[:space:]]+(password|token):[[:space:]]*[^[:space:]]/ {
+            kind = "other"
+            if (section == "ziti" && $1 == "password:") kind = "ziti"
+            if (section == "metrics" && $1 == "token:") kind = "influx-token"
+            v = $0; sub(/^[[:space:]]+(password|token):[[:space:]]*/, "", v); print kind, unquote(v)
+        }
+        /password=/ { v = $0; sub(/.*password=/, "", v); sub(/[[:space:]"].*/, "", v); print (section == "store" ? "store" : "other"), v }
+        /influx setup.: "/ { v = $0; sub(/.*influx setup.: "/, "", v); sub(/"[[:space:]]*$/, "", v); print "influx-password", v }
+    ' "${ZROK2_ETC}/ctrl.yml" 2>/dev/null)" || return 0
+    while read -r _kind _value; do
+        register_secret "${_value}"
+    done <<< "${_values}"
+}
+
+# ============================================================
 # Logging
 # ============================================================
 
-log_section() { printf '\n\033[1;36m=== %s ===\033[0m\n\n' "$1" >&2; }
-log_info()    { printf '\033[34mINFO:\033[0m %s\n' "$1" >&2; }
-log_error()   { printf '\033[31mERROR:\033[0m %s\n' "$1" >&2; }
-log_pass()    { printf '\033[32mPASS:\033[0m %s\n' "$1" >&2; }
-log_fail()    { printf '\033[31mFAIL:\033[0m %s\n' "$1" >&2; }
+log_section() { redact "$1"; printf '\n\033[1;36m=== %s ===\033[0m\n\n' "${_redacted}" >&2; }
+log_info()    { redact "$1"; printf '\033[34mINFO:\033[0m %s\n' "${_redacted}" >&2; }
+log_error()   { redact "$1"; printf '\033[31mERROR:\033[0m %s\n' "${_redacted}" >&2; }
+log_pass()    { redact "$1"; printf '\033[32mPASS:\033[0m %s\n' "${_redacted}" >&2; }
+log_fail()    { redact "$1"; printf '\033[31mFAIL:\033[0m %s\n' "${_redacted}" >&2; }
 
 # ============================================================
 # Utilities
@@ -92,6 +224,27 @@ log_fail()    { printf '\033[31mFAIL:\033[0m %s\n' "$1" >&2; }
 
 generate_password() {
     head -c "${1:-24}" /dev/urandom | base64 -w0
+}
+
+# the temporary files and directories this run creates, several of which hold credentials: the answers files, the
+# router's enrollment token, both Ziti logins' sessions and the canary's environment. they are removed when the
+# script exits, whether it passed or failed, and with --keep: nothing after the run needs them.
+_temp_paths=()
+
+# make_temp <variable> [mktemp options]: creates a temporary file, or a directory with -d, records it for removal,
+# and stores its path in the variable
+make_temp() {
+    local _path
+    _path="$(mktemp "${@:2}")" || return
+    _temp_paths+=("${_path}")
+    printf -v "$1" '%s' "${_path}"
+}
+
+# removes the run's temporary files. the root Ziti login writes into one of them, so what the user cannot remove is
+# removed with sudo.
+remove_temp_paths() {
+    (( ${#_temp_paths[@]} )) || return 0
+    rm -rf -- "${_temp_paths[@]}" 2>/dev/null || sudo rm -rf -- "${_temp_paths[@]}"
 }
 
 retry() {
@@ -138,10 +291,27 @@ wait_for_service() {
     return 1
 }
 
+# in-run diagnostics read the journal from when the instance was set up (see the pre-test cleanup), so that it
+# carries no earlier instance's credentials
+_journal_since=""
+_journals_withheld_noted=0
+
+# diagnostics print the unit's state, and its recent journal when every credential it may carry is known. the journal
+# is third-party output, so every line is redacted and prefixed as well; without the credentials, redaction cannot
+# be relied on, and only the state is shown.
 dump_journal() {
     local _svc="$1" _lines="${2:-100}"
+    (( _credentials_known )) || collect_config_secrets
     echo "--- journal: ${_svc} (last ${_lines} lines) ---" >&2
-    sudo journalctl -xeu "${_svc}" --no-pager -n "${_lines}" 2>&1 || true
+    sudo systemctl show "${_svc}" --property ActiveState,SubState,Result,ExecMainStatus 2>&1 \
+        | redact_stream >&2 || true
+    if (( _credentials_known )); then
+        sudo journalctl -xeu "${_svc}" --no-pager -n "${_lines}" --since "@${_journal_since}" 2>&1 \
+            | redact_stream >&2 || true
+    elif (( ! _journals_withheld_noted )); then
+        _journals_withheld_noted=1
+        log_info "journals withheld: outside the run that set up the instance, neither every credential they may carry nor where the instance's journal begins is known, so they cannot be redacted"
+    fi
     echo "--- end journal: ${_svc} ---" >&2
 }
 
@@ -179,8 +349,12 @@ install_openziti() {
     if [[ -n "${ZITIPAX_RPM:-}" ]]; then
         log_info "using custom RedHat repo: ${ZITIPAX_RPM}"
     fi
-    # install.bash configures the repo and installs packages in one step.
-    # It honors ZITIPAX_DEB / ZITIPAX_RPM to select the repo.
+    redacted run_openziti_install "$@"
+}
+
+# install.bash configures the repo and installs packages in one step.
+# It honors ZITIPAX_DEB / ZITIPAX_RPM to select the repo.
+run_openziti_install() {
     curl -fsSL https://get.openziti.io/install.bash \
         | sudo DEBIAN_FRONTEND=noninteractive \
                ZITIPAX_DEB="${ZITIPAX_DEB:-}" \
@@ -197,7 +371,11 @@ _fail_summary=""
 _err_handler() {
     _exit_code=$?
     trap - ERR  # prevent re-entry
-    _fail_summary="FAILED at line ${LINENO}: ${BASH_COMMAND} (exit ${_exit_code})"
+    # the trap runs in the frame of the failed command. when that command was a function, such as redacted or
+    # retry, BASH_COMMAND still holds the function's own 'return'.
+    local _command="${BASH_COMMAND}"
+    [[ "${_command}" != return* ]] || _command="a function called on this line failed"
+    _fail_summary="FAILED at line ${BASH_LINENO[0]}: ${_command} (exit ${_exit_code})"
     log_error "${_fail_summary}"
     # Redirect to stderr so diagnostics don't pollute command substitution stdout
     dump_journal ziti-controller.service >&2
@@ -235,13 +413,14 @@ stop_services() {
 # On failure: returns non-zero so the caller can decide whether to abort.
 purge_packages() {
     wait_for_dpkg_lock
-    sudo dpkg --purge zrok2-metrics-bridge zrok2-metrics zrok2-frontend zrok2-controller zrok2-agent zrok2 2>/dev/null || true
-    sudo dpkg --purge openziti-router openziti-controller openziti 2>/dev/null || true
+    sudo dpkg --purge zrok2-metrics-bridge zrok2-metrics zrok2-frontend zrok2-controller zrok2-agent zrok2 2>/dev/null \
+        | redact_stream || true
+    sudo dpkg --purge openziti-router openziti-controller openziti 2>/dev/null | redact_stream || true
     # Keep influxdb2 installed to avoid re-downloading from the slow InfluxData
     # repo on every run. Its data dirs are purged in purge_data() so each run
     # starts with a clean database.
-    sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'rabbitmq-server*' 'postgresql*'
-    sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
+    redacted sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'rabbitmq-server*' 'postgresql*'
+    redacted sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
 }
 
 purge_data() {
@@ -281,6 +460,13 @@ cleanup_on_exit() {
         stop_services
         purge_packages 2>/dev/null || true
         purge_data
+    fi
+    if ! remove_temp_paths; then
+        log_error "could not remove the run's temporary files: ${_temp_paths[*]}"
+        if (( _exit_code == 0 )); then
+            _exit_code=1
+            _fail_summary="could not remove the run's temporary files"
+        fi
     fi
 
     # Print a clear one-line result summary
@@ -330,13 +516,14 @@ WARN
 usage() {
     trap - EXIT ERR  # don't clean up on usage/help exits
     cat >&2 <<'EOF'
-Usage: linux.test.bash --ziti-version <version> [--source-dir <dir>] [--pkg-dir <dir>] [--keep]
+Usage: dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [--pkg-dir <dir>] [--keep]
 
   --ziti-version <version>  Ziti package version to install from APT (e.g., 2.0.0)
   --source-dir <dir>        zrok source tree (default: auto-detected)
   --pkg-dir <dir>           use pre-built packages (skip building)
   --keep                    keep the test instance running on exit (for inspection)
   --only-clean              run cleanup only (tear down a kept instance) and exit
+  --diagnostics             print each service's state, redacted, and exit
 
 State from a prior run is always destroyed at the start. By default, the
 test also cleans up on exit. Use --keep to leave services running for
@@ -350,6 +537,7 @@ ZITI_VERSION=""
 SOURCE_DIR=""
 PKG_DIR_ARG=""
 ONLY_CLEAN=0
+DIAGNOSTICS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --ziti-version) ZITI_VERSION="$2"; shift 2 ;;
@@ -357,9 +545,21 @@ while [[ $# -gt 0 ]]; do
         --pkg-dir)      PKG_DIR_ARG="$2"; shift 2 ;;
         --keep)         KEEP=1; shift ;;
         --only-clean)   ONLY_CLEAN=1; shift ;;
+        --diagnostics)  DIAGNOSTICS=1; shift ;;
         *)              usage ;;
     esac
 done
+
+if (( DIAGNOSTICS )); then
+    trap - EXIT ERR  # read-only; never cleans up, never fails the caller
+    log_section "Diagnostics"
+    collect_config_secrets
+    for _svc in ziti-controller ziti-router zrok2-controller zrok2-frontend \
+                zrok2-metrics-bridge rabbitmq-server postgresql influxdb; do
+        dump_journal "${_svc}" 200
+    done
+    exit 0
+fi
 
 if (( ONLY_CLEAN )); then
     trap - EXIT ERR  # cleanup is intentional here; don't double-run it on exit
@@ -376,7 +576,7 @@ fi
 # Strip leading 'v' — deb packages use bare semver (e.g., 2.0.0~pre5, not v2.0.0~pre5)
 ZITI_VERSION="${ZITI_VERSION#v}"
 
-# Auto-detect source dir from script location (nfpm/linux.test.bash -> repo root)
+# Auto-detect source dir from script location (nfpm/dangerous.linux.test.bash -> repo root)
 if [[ -z "${SOURCE_DIR}" ]]; then
     SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
@@ -399,17 +599,17 @@ build_packages() {
     log_info "building UI assets with npm"
     (
         cd "${SOURCE_DIR}"
-        npm config set cache "${SOURCE_DIR}/.npm"
+        redacted npm config set cache "${SOURCE_DIR}/.npm"
         for _ui in ./ui ./agent/agentUi; do
             log_info "npm ci + build in ${_ui}"
-            (cd "${_ui}" && npm ci && npm run build)
+            (cd "${_ui}" && redacted npm ci && redacted npm run build)
         done
     )
 
     log_info "running goreleaser release --snapshot (this may take a few minutes)"
     (
         cd "${SOURCE_DIR}"
-        goreleaser release \
+        redacted goreleaser release \
             --snapshot \
             --clean \
             --skip=publish,validate \
@@ -460,6 +660,7 @@ ZITI_CLUSTER_TRUST_DOMAIN="${ZITI_CTRL_ADVERTISED_ADDRESS#*.}"
 
 ZITI_USER="admin"
 ZITI_PWD="$(generate_password)"
+register_secret "${ZITI_PWD}"
 
 ZITI_ROUTER_NAME="ziti-router1"
 ZITI_ROUTER_ADVERTISED_ADDRESS="${ZITI_ROUTER_NAME}.127.0.0.1.sslip.io"
@@ -467,14 +668,28 @@ ZITI_ROUTER_PORT="30223"
 
 ZROK2_DNS_ZONE="zrok.127.0.0.1.sslip.io"
 ZROK2_ADMIN_TOKEN="$(generate_password)"
+register_secret "${ZROK2_ADMIN_TOKEN}"
 ZROK2_CTRL_PORT="18080"
 
-: "${TMPDIR:=$(mktemp -d)}"
-ZITI_ENROLL_TOKEN_FILE="${TMPDIR}/${ZITI_ROUTER_NAME}.jwt"
+# zrok2-bootstrap.bash generates the database password and the InfluxDB token
+# and password, in this form, when it is not given them. The script generates
+# and passes them in itself, so that they are registered before the bootstrap
+# runs and whatever it, or a service, prints with them can be redacted.
+ZROK2_DB_PASSWORD="$(generate_password 24)"
+ZROK2_INFLUX_TOKEN="$(generate_password 48)"
+ZROK2_INFLUX_PASSWORD="$(generate_password 24)"
+register_secret "${ZROK2_DB_PASSWORD}" "${ZROK2_INFLUX_TOKEN}" "${ZROK2_INFLUX_PASSWORD}"
+
+make_temp _enroll_dir -d
+ZITI_ENROLL_TOKEN_FILE="${_enroll_dir}/${ZITI_ROUTER_NAME}.jwt"
 
 export DEBIAN_FRONTEND=noninteractive
 warn_before_cleanup
 cleanup
+# every service and journal line from here on belongs to this run, and each
+# credential its services receive is one the script generated and registered
+_journal_since="$(date +%s)"
+_credentials_known=1
 
 for PORT in "${ZITI_CTRL_ADVERTISED_PORT}" "${ZITI_ROUTER_PORT}" "${ZROK2_CTRL_PORT}"; do
     check_port_available "${PORT}"
@@ -512,7 +727,7 @@ log_section "Phase 2: Bootstrap Ziti controller"
 # v2 bootstrap.bash accepts an answer file as $1.
 # ZITI_BOOTSTRAP=true triggers config generation + database init + service start.
 # ZITI_BOOTSTRAP_CLUSTER=true creates a new cluster with PKI.
-CTRL_ANSWERS="$(mktemp)"
+make_temp CTRL_ANSWERS
 cat > "${CTRL_ANSWERS}" <<CTRL_ENV
 ZITI_BOOTSTRAP=true
 ZITI_BOOTSTRAP_CLUSTER=true
@@ -524,23 +739,31 @@ ZITI_CTRL_ADVERTISED_PORT=${ZITI_CTRL_ADVERTISED_PORT}
 ZITI_USER=${ZITI_USER}
 ZITI_PWD=${ZITI_PWD}
 CTRL_ENV
-sudo DEBUG=1 /opt/openziti/etc/controller/bootstrap.bash "${CTRL_ANSWERS}"
+# DEBUG=1 is not passed: it adds output from a third-party script that has not
+# been reviewed for credentials. The output is redacted either way.
+log_info "running the Ziti controller bootstrap..."
+redacted sudo /opt/openziti/etc/controller/bootstrap.bash "${CTRL_ANSWERS}"
 
 # bootstrap.bash starts the controller service automatically
 wait_for_service ziti-controller.service 60
 wait_for_port "${ZITI_CTRL_ADVERTISED_ADDRESS}" "${ZITI_CTRL_ADVERTISED_PORT}" 30
 
 # Verify the service user can reach the controller agent
-sudo -u ziti-controller "${ZITI_BIN}" agent stats || true
+redacted sudo -u ziti-controller "${ZITI_BIN}" agent stats || true
 
-# Login to Ziti controller
-# shellcheck disable=SC2140
-login_cmd="${ZITI_BIN} edge login ${ZITI_CTRL_ADVERTISED_ADDRESS}:${ZITI_CTRL_ADVERTISED_PORT}"\
-" --yes"\
-" --username ${ZITI_USER}"\
-" --password ${ZITI_PWD}"
-# shellcheck disable=SC2086
-retry 10 3 ${login_cmd}
+# The script's own Ziti CLI session lives in a configuration directory of this
+# run, removed on exit, so the calling user's ~/.config/ziti is neither read
+# nor changed. Every ziti command that uses the session goes through ziti_cli.
+make_temp ZITI_USER_CONFIG_HOME -d
+ziti_cli() { XDG_CONFIG_HOME="${ZITI_USER_CONFIG_HOME}" "${ZITI_BIN}" "$@"; }
+
+# Login to Ziti controller. 'ziti edge login' prints the session token it
+# receives, so its standard output is discarded; errors are shown redacted.
+ziti_login() {
+    ziti_cli edge login "${ZITI_CTRL_ADVERTISED_ADDRESS}:${ZITI_CTRL_ADVERTISED_PORT}" \
+        --yes --username "${ZITI_USER}" --password "${ZITI_PWD}" >/dev/null
+}
+retry 10 3 redacted ziti_login
 log_pass "Ziti controller login succeeded"
 
 # ============================================================
@@ -549,20 +772,21 @@ log_pass "Ziti controller login succeeded"
 log_section "Phase 3: Bootstrap Ziti router"
 
 # Create default policies so routers can serve traffic
-"${ZITI_BIN}" edge create edge-router-policy default --edge-router-roles '#all' --identity-roles '#all'
-"${ZITI_BIN}" edge create service-edge-router-policy default --edge-router-roles '#all' --service-roles '#all'
+redacted ziti_cli edge create edge-router-policy default --edge-router-roles '#all' --identity-roles '#all'
+redacted ziti_cli edge create service-edge-router-policy default --edge-router-roles '#all' --service-roles '#all'
 
 # Create the router and get its enrollment token
-"${ZITI_BIN}" edge create edge-router "${ZITI_ROUTER_NAME}" -to "${ZITI_ENROLL_TOKEN_FILE}"
+redacted ziti_cli edge create edge-router "${ZITI_ROUTER_NAME}" -to "${ZITI_ENROLL_TOKEN_FILE}"
 
 if [[ ! -s "${ZITI_ENROLL_TOKEN_FILE}" ]]; then
     log_error "router enrollment token not found at ${ZITI_ENROLL_TOKEN_FILE}"
     exit 1
 fi
 ZITI_ENROLL_TOKEN_CONTENT="$(<"${ZITI_ENROLL_TOKEN_FILE}")"
+register_secret "${ZITI_ENROLL_TOKEN_CONTENT}"
 
 # v2 router bootstrap: pass answers via file
-RTR_ANSWERS="$(mktemp)"
+make_temp RTR_ANSWERS
 cat > "${RTR_ANSWERS}" <<RTR_ENV
 ZITI_BOOTSTRAP=true
 ZITI_BOOTSTRAP_ENROLLMENT=true
@@ -571,13 +795,15 @@ ZITI_ROUTER_NAME=${ZITI_ROUTER_NAME}
 ZITI_ROUTER_ADVERTISED_ADDRESS=${ZITI_ROUTER_ADVERTISED_ADDRESS}
 ZITI_ROUTER_PORT=${ZITI_ROUTER_PORT}
 RTR_ENV
-sudo DEBUG=1 /opt/openziti/etc/router/bootstrap.bash "${RTR_ANSWERS}"
+log_info "running the Ziti router bootstrap..."
+redacted sudo /opt/openziti/etc/router/bootstrap.bash "${RTR_ANSWERS}"
 
 # Router bootstrap does NOT start the service — start it manually
 start_service ziti-router.service
 wait_for_service ziti-router.service 60
 
-retry 10 3 bash -c "[[ \$(${ZITI_BIN} edge list edge-routers -j | jq '.data[0].isOnline') == \"true\" ]]"
+router_online() { [[ "$(ziti_cli edge list edge-routers -j | jq '.data[0].isOnline')" == "true" ]]; }
+retry 10 3 redacted router_online
 log_pass "Ziti router is online"
 
 # ============================================================
@@ -586,7 +812,7 @@ log_pass "Ziti router is online"
 log_section "Phase 4: Install zrok2 packages"
 
 # Install the main zrok2 CLI package first (other packages depend on it)
-sudo dpkg --force-confnew --install "${PKG_DIR}"/zrok2_*.deb </dev/null
+redacted sudo dpkg --force-confnew --install "${PKG_DIR}"/zrok2_*.deb </dev/null
 
 # Install the server packages (meta packages with systemd units)
 for _pkg_pattern in zrok2-controller zrok2-frontend zrok2-metrics-bridge; do
@@ -594,14 +820,14 @@ for _pkg_pattern in zrok2-controller zrok2-frontend zrok2-metrics-bridge; do
     _files=("${PKG_DIR}/${_pkg_pattern}_"*.deb)
     shopt -u nullglob
     if [[ ${#_files[@]} -gt 0 ]]; then
-        sudo dpkg --force-confnew --install "${_files[@]}" </dev/null
+        redacted sudo dpkg --force-confnew --install "${_files[@]}" </dev/null
     else
         log_info "no ${_pkg_pattern} .deb found, skipping"
     fi
 done
 
 # Fix any broken dependencies from meta packages
-sudo DEBIAN_FRONTEND=noninteractive apt-get install -f -y </dev/null
+redacted sudo DEBIAN_FRONTEND=noninteractive apt-get install -f -y </dev/null
 
 log_info "installed zrok2 version: $(${ZROK2_BIN} version 2>/dev/null || echo unknown)"
 log_pass "zrok2 packages installed"
@@ -623,25 +849,44 @@ fi
 # personal ~/.config/ziti/ (which may have stale certs from a previous PKI).
 # Also keeps HOME at its sudo default (/root) so the bootstrap doesn't see
 # the calling user's ~/.zrok2 enabled environment.
-ZITI_CONFIG_HOME="$(mktemp -d)"
-sudo \
-    PATH="${PATH}" \
-    XDG_CONFIG_HOME="${ZITI_CONFIG_HOME}" \
-    ziti edge login "${ZITI_CTRL_ADVERTISED_ADDRESS}:${ZITI_CTRL_ADVERTISED_PORT}" \
-    --yes \
-    --username "${ZITI_USER}" \
-    --password "${ZITI_PWD}"
+make_temp ZITI_CONFIG_HOME -d
+# as above, the session token on standard output is discarded
+root_ziti_login() {
+    sudo \
+        PATH="${PATH}" \
+        XDG_CONFIG_HOME="${ZITI_CONFIG_HOME}" \
+        ziti edge login "${ZITI_CTRL_ADVERTISED_ADDRESS}:${ZITI_CTRL_ADVERTISED_PORT}" \
+        --yes \
+        --username "${ZITI_USER}" \
+        --password "${ZITI_PWD}" >/dev/null
+}
+redacted root_ziti_login
 
 # No TLS — HTTP-only mode for CI testing.
-sudo \
-    PATH="${PATH}" \
-    XDG_CONFIG_HOME="${ZITI_CONFIG_HOME}" \
-    ZROK2_DNS_ZONE="${ZROK2_DNS_ZONE}" \
-    ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" \
-    ZITI_API_ENDPOINT="https://${ZITI_CTRL_ADVERTISED_ADDRESS}:${ZITI_CTRL_ADVERTISED_PORT}" \
-    ZITI_ADMIN_PASSWORD="${ZITI_PWD}" \
-    ZITI_ADMIN_USER="${ZITI_USER}" \
-    "${BOOTSTRAP_SCRIPT}"
+# The database password and InfluxDB credentials are passed in (see Test
+# configuration), so the bootstrap generates none and its output can be shown
+# redacted as it runs.
+run_zrok2_bootstrap() {
+    sudo \
+        PATH="${PATH}" \
+        XDG_CONFIG_HOME="${ZITI_CONFIG_HOME}" \
+        ZROK2_DNS_ZONE="${ZROK2_DNS_ZONE}" \
+        ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" \
+        ZROK2_DB_PASSWORD="${ZROK2_DB_PASSWORD}" \
+        ZROK2_INFLUX_TOKEN="${ZROK2_INFLUX_TOKEN}" \
+        ZROK2_INFLUX_PASSWORD="${ZROK2_INFLUX_PASSWORD}" \
+        ZITI_API_ENDPOINT="https://${ZITI_CTRL_ADVERTISED_ADDRESS}:${ZITI_CTRL_ADVERTISED_PORT}" \
+        ZITI_ADMIN_PASSWORD="${ZITI_PWD}" \
+        ZITI_ADMIN_USER="${ZITI_USER}" \
+        "${BOOTSTRAP_SCRIPT}" </dev/null
+}
+log_info "running zrok2-bootstrap.bash..."
+_bootstrap_status=0
+redacted run_zrok2_bootstrap || _bootstrap_status=$?
+if (( _bootstrap_status != 0 )); then
+    log_error "zrok2-bootstrap.bash exited with status ${_bootstrap_status}"
+    (exit "${_bootstrap_status}")
+fi
 
 log_pass "zrok2 bootstrap completed"
 
@@ -667,7 +912,7 @@ log_section "Phase 7: Verify API"
 ZROK2_API_ENDPOINT="http://127.0.0.1:${ZROK2_CTRL_PORT}"
 
 ZROK2_ACCEPT="Accept: application/zrok.v1+json"
-retry 10 3 curl -sf -H "${ZROK2_ACCEPT}" "${ZROK2_API_ENDPOINT}/api/v2/versions"
+retry 10 3 redacted curl -sf -H "${ZROK2_ACCEPT}" "${ZROK2_API_ENDPOINT}/api/v2/versions"
 _version=$(curl -sf -H "${ZROK2_ACCEPT}" "${ZROK2_API_ENDPOINT}/api/v2/versions" | jq -r '.controllerVersion // empty')
 if [[ -n "${_version}" ]]; then
     log_pass "zrok2 API responds: controllerVersion=${_version}"
@@ -687,18 +932,24 @@ export ZROK2_ADMIN_TOKEN
 _test_email="test@example.com"
 _test_password="$(generate_password 16)"
 
-# Create the test account via admin CLI
-_account_output=$(${ZROK2_BIN} admin create account "${_test_email}" "${_test_password}" 2>&1) || true
-log_info "account creation output: ${_account_output}"
+register_secret "${_test_password}"
 
-# Extract the account token from the output
-_account_token=$(echo "${_account_output}" | grep -oP '(?<=token: ).*' || \
-                 echo "${_account_output}" | tail -1)
+# Create the test account via admin CLI. On success it prints only the
+# account token, a credential, which is registered and never shown. On
+# failure its output is shown redacted; the failure is not fatal here.
+_account_status=0
+_account_output=$("${ZROK2_BIN}" admin create account "${_test_email}" "${_test_password}" 2>&1) || _account_status=$?
+_account_token=""
+if (( _account_status == 0 )); then
+    _account_token="$(tail -n 1 <<< "${_account_output}")"
+    register_secret "${_account_token}"
+fi
 
 if [[ -n "${_account_token}" ]]; then
     log_pass "test account created: ${_test_email}"
 else
-    log_info "could not extract account token (may be expected on some versions)"
+    log_info "could not create the test account (exit ${_account_status}); output follows"
+    redact_stream <<< "${_account_output}" >&2
 fi
 
 # ============================================================
@@ -706,12 +957,12 @@ fi
 # ============================================================
 log_section "Phase 9: Verify Ziti data plane"
 
-if retry 3 5 "${ZITI_BIN}" ops verify traffic \
+if retry 3 5 redacted ziti_cli ops verify traffic \
     --timeout 11 --prefix "zrok2-linux-test" --yes --cleanup; then
     log_pass "Ziti data plane traffic verified"
 else
     # Retry with verbose for diagnostics
-    if "${ZITI_BIN}" ops verify traffic \
+    if redacted ziti_cli ops verify traffic \
         --timeout 11 --prefix "zrok2-linux-test" --yes --cleanup --verbose; then
         log_pass "Ziti data plane traffic verified (retry)"
     else
@@ -730,22 +981,28 @@ log_section "Phase 10: Canary public-proxy looper"
 # admin CLI uses ZROK2_ADMIN_TOKEN + ZROK2_API_ENDPOINT from the environment.
 # zrok2 enable bootstraps the environment in one shot when ZROK2_API_ENDPOINT
 # is set.
-CANARY_HOME="$(mktemp -d)"
+make_temp CANARY_HOME -d
 
-_canary_token=$(HOME="${CANARY_HOME}" "${ZROK2_BIN}" admin create account \
-    "canary-$(date +%s)@zrok.internal" "canarypass")
-log_info "canary account token: ${_canary_token}"
+# The account token is the command's only standard output, captured here and
+# registered; what it prints on standard error is redacted and prefixed.
+create_canary_account() {
+    HOME="${CANARY_HOME}" "${ZROK2_BIN}" admin create account \
+        "canary-$(date +%s)@zrok.internal" "canarypass" 2>&1 1>&3 3>&- | redact_stream >&2
+}
+_canary_token="$(create_canary_account 3>&1)"
+register_secret "${_canary_token}"
+log_info "canary account created"
 
-HOME="${CANARY_HOME}" "${ZROK2_BIN}" enable "${_canary_token}" --description "canary-test"
+redacted env HOME="${CANARY_HOME}" "${ZROK2_BIN}" enable "${_canary_token}" --description "canary-test"
 
 # Determine the frontend port from the installed frontend config.
-_frontend_port=$(grep 'bind_address:' /etc/zrok2/frontend.yml 2>/dev/null | grep -oP ':\K[0-9]+$' || echo "8080")
+_frontend_port=$(grep 'bind_address:' "${ZROK2_ETC}/frontend.yml" 2>/dev/null | grep -oP ':\K[0-9]+$' || echo "8080")
 _canary_flags=(--iterations 3 --loopers 1 --min-payload 256 --max-payload 256 --min-pacing 1s --max-pacing 1s)
 if [[ "${_frontend_port}" != "443" ]]; then
     _canary_flags+=(--http --frontend-port "${_frontend_port}")
 fi
 
-HOME="${CANARY_HOME}" ZROK2_DANGEROUS_CANARY=1 \
+redacted env HOME="${CANARY_HOME}" ZROK2_DANGEROUS_CANARY=1 \
     "${ZROK2_BIN}" test canary public-proxy "${_canary_flags[@]}"
 log_pass "canary public-proxy looper passed"
 
@@ -763,12 +1020,14 @@ _share_url="${_scheme}://${_share_name}.${ZROK2_DNS_ZONE}:${_frontend_port}/"
 _http_pid=$!
 
 # Pre-create the name (v2 equivalent of "zrok reserve").
-HOME="${CANARY_HOME}" "${ZROK2_BIN}" create name "${_share_name}"
+redacted env HOME="${CANARY_HOME}" "${ZROK2_BIN}" create name "${_share_name}"
 
-# Create the named share in the background (long-running).  Keep stderr
-# visible so share creation errors appear in the log.
+# Create the named share in the background (long-running). Its standard error
+# is kept, and shown redacted once the share has stopped, so share creation
+# errors appear in the log.
+make_temp _share_errors
 HOME="${CANARY_HOME}" "${ZROK2_BIN}" share public http://127.0.0.1:19999 \
-    --name-selection "public:${_share_name}" --backend-mode proxy --headless >/dev/null &
+    --name-selection "public:${_share_name}" --backend-mode proxy --headless >/dev/null 2>"${_share_errors}" &
 _share_pid=$!
 
 # Give the share time to register with the controller and propagate via AMQP.
@@ -778,6 +1037,7 @@ sleep 5
 if ! kill -0 "${_share_pid}" 2>/dev/null; then
     log_error "named share process exited prematurely"
     wait "${_share_pid}" 2>/dev/null || true
+    redact_stream < "${_share_errors}" >&2 || true
     kill "${_http_pid}" 2>/dev/null || true
     exit 1
 fi
@@ -795,6 +1055,8 @@ done
 if (( _attempts < 0 )); then
     log_error "named share '${_share_name}' not reachable or content mismatch after 60s"
     kill "${_share_pid}" "${_http_pid}" 2>/dev/null || true
+    wait "${_share_pid}" 2>/dev/null || true
+    redact_stream < "${_share_errors}" >&2 || true
     exit 1
 fi
 log_pass "named share '${_share_name}' content verified on the dynamic frontend"
@@ -803,16 +1065,18 @@ log_pass "named share '${_share_name}' content verified on the dynamic frontend"
 kill "${_share_pid}" "${_http_pid}" 2>/dev/null || true
 wait "${_share_pid}" 2>/dev/null || true
 wait "${_http_pid}" 2>/dev/null || true
+redact_stream < "${_share_errors}" >&2
 
 # Disable the canary environment
-HOME="${CANARY_HOME}" "${ZROK2_BIN}" disable 2>/dev/null || true
+redacted env HOME="${CANARY_HOME}" "${ZROK2_BIN}" disable || true
 
 # ============================================================
 # Phase 11: Verify metrics pipeline (InfluxDB has data from canary)
 # ============================================================
 log_section "Phase 11: Verify metrics pipeline"
 
-_influx_token=$(sudo grep -A5 'influx:' /etc/zrok2/ctrl.yml | grep 'token:' | head -1 | awk -F'"' '{print $2}' || true)
+_influx_token=$(sudo grep -A5 'influx:' "${ZROK2_ETC}/ctrl.yml" | grep 'token:' | head -1 | awk -F'"' '{print $2}' || true)
+register_secret "${_influx_token}"
 if [[ -n "${_influx_token}" ]]; then
     # Wait for metrics to propagate through the pipeline (bridge → RabbitMQ → controller → InfluxDB).
     # The default metricsReportInterval is 60s, so we may need to wait.
@@ -834,9 +1098,8 @@ if [[ -n "${_influx_token}" ]]; then
         log_pass "metrics pipeline verified: InfluxDB has data (${_count} series)"
     else
         log_error "metrics pipeline: no data in InfluxDB after 90s"
-        sudo systemctl status zrok2-metrics-bridge --no-pager 2>&1 | head -5 || true
-        sudo rabbitmqctl list_queues 2>&1 || true
-        sudo journalctl -u zrok2-metrics-bridge --no-pager -n 10 2>&1 || true
+        dump_journal zrok2-metrics-bridge 10
+        sudo rabbitmqctl list_queues 2>&1 | redact_stream >&2 || true
         exit 1
     fi
 else

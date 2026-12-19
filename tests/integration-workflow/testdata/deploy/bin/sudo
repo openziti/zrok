@@ -1,0 +1,60 @@
+#!/usr/bin/env bash
+# stands in for sudo in the deployment script tests. it never runs a host command with privilege, or at all, unless
+# it is one of the fakes in this directory or a read (awk, grep) of the fake configuration. rm is recorded and not
+# run. the Ziti packages' bootstrap scripts are faked here: they receive the answers file's credentials, and print
+# them, as a traced script would. anything else is refused, recorded in $FAKE_STATE/refused, and fails the test.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "sudo $*"
+bin="$(dirname "$(readlink -f "$0")")"
+
+refuse() { echo "fake sudo: refusing '$*'" >&2; echo "sudo $*" >> "${FAKE_STATE}/refused"; exit 99; }
+
+[[ "${1:-}" == "-v" ]] && exit 0
+if [[ "${1:-}" == "-u" ]]; then
+    shift 2
+fi
+while [[ "${1:-}" =~ ^[A-Za-z_][A-Za-z0-9_]*= ]]; do
+    export "${1?}"
+    shift
+done
+cmd="${1:?}"
+shift
+
+case "${cmd}" in
+    rm)
+        exit 0 ;;
+    awk|grep)
+        exec "$(command -pv "${cmd}")" "$@" ;;
+    bash)
+        [[ "${1:-}" == "-s" ]] || refuse bash "$@"
+        cat > /dev/null
+        exit 0 ;;
+    /opt/openziti/etc/controller/bootstrap.bash)
+        pwd="$(fake_env_value "$1" ZITI_PWD)"
+        fake_consume ziti-controller-bootstrap "${pwd}"
+        echo "INFO: bootstrapping the controller"
+        fake_service_log "${pwd}"
+        fake_leak "${pwd}"
+        fake_command_line
+        if fake_fails ziti-bootstrap; then
+            echo "ERROR: database init failed" >&2
+            exit 1
+        fi
+        exit 0 ;;
+    /opt/openziti/etc/router/bootstrap.bash)
+        jwt="$(fake_env_value "$1" ZITI_ENROLL_TOKEN)"
+        fake_consume router-bootstrap "${jwt}"
+        echo "INFO: enrolling the router"
+        fake_service_log "${jwt}"
+        fake_leak "${jwt}"
+        fake_command_line
+        exit 0 ;;
+esac
+if [[ "${cmd}" == */* ]]; then
+    [[ "$(dirname "$(readlink -f "${cmd}")")" == "${bin}" ]] && exec "${cmd}" "$@"
+elif [[ -x "${bin}/${cmd}" ]]; then
+    exec "${bin}/${cmd}" "$@"
+fi
+refuse "${cmd}" "$@"

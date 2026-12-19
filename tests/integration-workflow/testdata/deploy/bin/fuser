@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# stands in for fuser in the deployment script tests: no process holds the dpkg lock
+exit 1

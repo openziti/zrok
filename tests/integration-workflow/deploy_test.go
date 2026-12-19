@@ -1,0 +1,1326 @@
+//go:build linux
+
+package integrationworkflow
+
+import (
+	"bufio"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"os/exec"
+	"path/filepath"
+	"slices"
+	"sort"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/michaelquigley/df/dd"
+)
+
+// the deployment scripts' credentials, as the fakes in testdata/deploy produce them. every one contains secretMarker,
+// so an output can be searched for all of them at once.
+const (
+	secretMarker    = "SYNTHSECRET"
+	workflowCommand = "::warning::SYNTHCOMMAND" // a log line the fakes print that would act as a workflow command
+	fakeEnrollJWT   = "eyJSYNTHSECRETenroll.eyJzdWIiOiJyb3V0ZXIxIn0.c2lnbmF0dXJl"
+)
+
+// generated is the n-th secret a script generates, in the order it generates them
+func generated(n int) string { return fmt.Sprintf("SYNTHSECRET+gen%d/Qx=", n) }
+
+// accountToken is the n-th account token the fake controller issues
+func accountToken(n int) string { return fmt.Sprintf("SYNTHSECRETacct%d", n) }
+
+// deployRepo is a scratch checkout holding the deployment scripts and what they read: the real Docker Compose
+// instance directory, and the real Linux script with the four host paths it hard-codes pointed at fakes. every
+// command either script runs that would touch the host is a fake from testdata/deploy/bin.
+type deployRepo struct {
+	dir, bin, state, etc, pkgs, tmp, summary, home string
+	fakes                                          hostFakes
+}
+
+// approvedUtilities are the host's commands the deployment scripts, their fakes and the job steps may run: ordinary
+// utilities that read and write files and text, none of which acts on the host's packages, services, containers,
+// journals, processes or network. the scripts' PATH holds the fakes and these alone, so that a host command a script
+// comes to run without a fake fails to resolve.
+var approvedUtilities = []string{"awk", "basename", "bash", "cat", "chmod", "cp", "cut", "date", "dirname", "env",
+	"grep", "head", "jq", "ls", "mkdir", "mktemp", "mv", "python3", "readlink", "rm", "sed", "seq", "sha256sum", "sort",
+	"tail", "tee", "touch", "tr", "uniq", "wc", "xargs"}
+
+// the user's own ziti CLI configuration, which no run may read or change
+const userZitiConfig = `{"sentinel":"the user's ziti CLI configuration"}`
+
+// a line an earlier instance's controller logged, at the start of 1970, with a credential of its own
+const earlierJournal = "Jan 01 00:16:40 runner fake[1]: earlier instance: credential SYNTHSECRET+earlier/Qx=\n"
+
+// hostCommands are the commands the deployment scripts run that would act on the host: its packages, services,
+// containers, journals, processes or network. base64 and sleep are among them because the tests depend on their fakes:
+// the real base64 would make generated secrets that no check could recognize.
+var hostCommands = []string{"apt-get", "base64", "curl", "docker", "dpkg", "dpkg-query", "fuser", "goreleaser", "influx",
+	"journalctl", "nc", "node", "npm", "rabbitmqctl", "sleep", "sudo", "systemctl", "ziti", "zrok2"}
+
+// hostFakes describes the fakes a deployment script must reach in place of the host's commands
+type hostFakes struct {
+	dir      string   // the fakes' directory
+	approved []string // the directories of approved commands that follow it on PATH, and nothing else does
+	commands []string // commands the scripts find on PATH, each of which must resolve to dir/<command>
+	paths    []string // fakes the linux script names by path
+}
+
+// linkCommands fills dir with links to the named commands, each found on the test's own PATH or at the given path.
+// a command the host lacks is left out, and fails to resolve where it is used.
+func linkCommands(t *testing.T, dir string, commands map[string]string) {
+	t.Helper()
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	for name, target := range commands {
+		if target == "" {
+			var err error
+			if target, err = exec.LookPath(name); err != nil {
+				continue
+			}
+		}
+		if err := os.Symlink(target, filepath.Join(dir, name)); err != nil {
+			t.Fatal(err)
+		}
+	}
+}
+
+// verify proves, before a deployment script starts, that it cannot reach the host's commands: the PATH it will have is
+// exactly the fakes' directory and the given directories of approved commands, none of which holds a host command;
+// every fake is an executable file; and bash, given that environment, resolves each command to its fake. it asks
+// bash itself, which passes over a file that is not executable and takes the next command of that name on PATH.
+func (h hostFakes) verify(env []string) error {
+	var problems []string
+	var path string
+	for _, e := range env {
+		if v, ok := strings.CutPrefix(e, "PATH="); ok {
+			path = v
+		}
+	}
+	if want := strings.Join(append([]string{h.dir}, h.approved...), string(os.PathListSeparator)); path != want {
+		problems = append(problems, fmt.Sprintf("PATH is '%s', not the fakes and approved commands '%s'", path, want))
+	}
+	for _, dir := range h.approved {
+		for _, c := range h.commands {
+			if _, err := os.Lstat(filepath.Join(dir, c)); err == nil {
+				problems = append(problems, fmt.Sprintf("the approved commands in '%s' include the host command '%s'", dir, c))
+			}
+		}
+	}
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		return err
+	}
+	for _, path := range append(slices.Clone(h.paths), fakePaths(h.dir, h.commands)...) {
+		info, err := os.Stat(path)
+		switch {
+		case err != nil:
+			problems = append(problems, fmt.Sprintf("fake '%s' is missing", path))
+		case !info.Mode().IsRegular() || info.Mode().Perm()&0o100 == 0:
+			problems = append(problems, fmt.Sprintf("fake '%s' is not an executable file", path))
+		}
+	}
+	cmd := exec.Command(bash, "--noprofile", "--norc", "-c", `for c; do printf '%s\t%s\n' "$c" "$(type -P -- "$c")"; done`,
+		"preflight")
+	cmd.Args = append(cmd.Args, h.commands...)
+	cmd.Env = env
+	out, err := cmd.Output()
+	if err != nil {
+		return fmt.Errorf("resolving the host commands: %w", err)
+	}
+	resolved := map[string]string{}
+	sc := bufio.NewScanner(strings.NewReader(string(out)))
+	for sc.Scan() {
+		if name, path, ok := strings.Cut(sc.Text(), "\t"); ok {
+			resolved[name] = path
+		}
+	}
+	for _, c := range h.commands {
+		if want := filepath.Join(h.dir, c); resolved[c] != want {
+			problems = append(problems, fmt.Sprintf("'%s' resolves to '%s', not its fake '%s'", c, resolved[c], want))
+		}
+	}
+	if len(problems) > 0 {
+		return errors.New(strings.Join(problems, "; "))
+	}
+	return nil
+}
+
+func fakePaths(dir string, commands []string) []string {
+	var paths []string
+	for _, c := range commands {
+		paths = append(paths, filepath.Join(dir, c))
+	}
+	return paths
+}
+
+// start verifies the fakes and only then runs the command, as execute does. a failed verification returns its error
+// and runs nothing.
+func (h hostFakes) start(t *testing.T, dir string, env []string, timeout time.Duration, stdout, stderr io.Writer, name string, args ...string) (int, bool, error) {
+	t.Helper()
+	if err := h.verify(env); err != nil {
+		return 0, false, err
+	}
+	status, finished := execute(t, dir, env, timeout, stdout, stderr, name, args...)
+	return status, finished, nil
+}
+
+// the host paths dangerous.linux.test.bash hard-codes, each of which must appear exactly once
+func linuxRewrites(bin, etc string) map[string]string {
+	return map[string]string{
+		"ZITI_BIN=/usr/bin/ziti\n":   "ZITI_BIN=" + bin + "/ziti\n",
+		"ZROK2_BIN=/usr/bin/zrok2\n": "ZROK2_BIN=" + bin + "/zrok2\n",
+		"ZROK2_ETC=/etc/zrok2\n":     "ZROK2_ETC=" + etc + "\n",
+		`BOOTSTRAP_SCRIPT="/opt/openziti/etc/zrok2/zrok2-bootstrap.bash"`: `BOOTSTRAP_SCRIPT="` + bin + `/zrok2-bootstrap"`,
+	}
+}
+
+func newDeployRepo(t *testing.T) *deployRepo {
+	t.Helper()
+	root := repoRoot(t)
+	tmp := t.TempDir()
+	r := &deployRepo{
+		dir:     filepath.Join(tmp, "repo"),
+		state:   filepath.Join(tmp, "state"),
+		etc:     filepath.Join(tmp, "etc", "zrok2"),
+		pkgs:    filepath.Join(tmp, "pkgs"),
+		tmp:     filepath.Join(tmp, "tmp"),
+		summary: filepath.Join(tmp, "summary.md"),
+	}
+	r.home = filepath.Join(tmp, "home")
+	var err error
+	if r.bin, err = filepath.Abs(filepath.Join("testdata", "deploy", "bin")); err != nil {
+		t.Fatal(err)
+	}
+	// the job steps' own fakes, without the workflow tests' pass-through sudo, and the approved utilities
+	jobFakes, utilities := filepath.Join(tmp, "path", "job"), filepath.Join(tmp, "path", "utilities")
+	linkCommands(t, jobFakes, map[string]string{
+		"go":     filepath.Join(root, "tests", "integration-workflow", "testdata", "bin", "go"),
+		"pytest": filepath.Join(root, "tests", "integration-workflow", "testdata", "bin", "pytest"),
+	})
+	approved := map[string]string{}
+	for _, c := range approvedUtilities {
+		approved[c] = ""
+	}
+	linkCommands(t, utilities, approved)
+	r.fakes = hostFakes{dir: r.bin, approved: []string{jobFakes, utilities}, commands: hostCommands,
+		paths: []string{filepath.Join(r.bin, "ziti"), filepath.Join(r.bin, "zrok2"), filepath.Join(r.bin, "zrok2-bootstrap")}}
+	for _, d := range []string{r.state, r.tmp, r.home, filepath.Join(r.dir, "ui"), filepath.Join(r.dir, "agent", "agentUi")} {
+		if err := os.MkdirAll(d, 0o755); err != nil {
+			t.Fatal(err)
+		}
+	}
+	writeFile(t, filepath.Join(r.home, ".config", "ziti", "ziti-cli.json"), userZitiConfig, 0o600)
+	writeFile(t, filepath.Join(r.state, "earlier-journal"), earlierJournal, 0o644)
+
+	// the compose instance directory, without any .env a local run left behind
+	instance := filepath.Join(root, "docker", "compose", "zrok2-instance")
+	entries, err := os.ReadDir(instance)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.IsDir() || e.Name() == ".env" {
+			continue
+		}
+		copyFile(t, filepath.Join(instance, e.Name()), filepath.Join(r.dir, "docker", "compose", "zrok2-instance", e.Name()))
+	}
+
+	linux, err := os.ReadFile(filepath.Join(root, "nfpm", "dangerous.linux.test.bash"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	script := string(linux)
+	for from, to := range linuxRewrites(r.bin, r.etc) {
+		if n := strings.Count(script, from); n != 1 {
+			t.Fatalf("dangerous.linux.test.bash has %d of '%s', which the test points at a fake", n, strings.TrimSpace(from))
+		}
+		script = strings.Replace(script, from, to, 1)
+	}
+	writeFile(t, filepath.Join(r.dir, "nfpm", "dangerous.linux.test.bash"), script, 0o755)
+	writeFile(t, filepath.Join(r.pkgs, "zrok2_2.0.0~fake_amd64.deb"), "", 0o644)
+	r.writeCanary(t, filepath.Join(instance, "compose.canary.yml"))
+	return r
+}
+
+type composeService struct {
+	Environment map[string]any `dd:"environment"`
+	Command     []string       `dd:"command"`
+}
+
+type composeFile struct {
+	Services struct {
+		Canary *composeService `dd:"canary"`
+	} `dd:"services"`
+}
+
+// writeCanary extracts the canary's command and declared environment from compose.canary.yml for the fake docker,
+// undoing compose's '$$' escape. a single '$', which compose would interpolate itself, is not modeled.
+func (r *deployRepo) writeCanary(t *testing.T, path string) {
+	t.Helper()
+	cf, err := dd.NewFromYAML[composeFile](path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	canary := cf.Services.Canary
+	if canary == nil || len(canary.Command) != 1 {
+		t.Fatalf("compose.canary.yml has no single-command canary service")
+	}
+	command := canary.Command[0]
+	if strings.Contains(strings.ReplaceAll(command, "$$", ""), "$") {
+		t.Fatalf("the canary command has a compose interpolation this test does not model")
+	}
+	writeFile(t, filepath.Join(r.state, "canary.sh"), strings.ReplaceAll(command, "$$", "$"), 0o644)
+	var lines []string
+	for k, v := range canary.Environment {
+		sv, ok := v.(string)
+		if !ok || strings.ContainsAny(sv, "\"`\\\n") {
+			t.Fatalf("canary environment '%s' is not a value this test models: %v", k, v)
+		}
+		lines = append(lines, k+"="+sv)
+	}
+	sort.Strings(lines)
+	writeFile(t, filepath.Join(r.state, "canary.env"), strings.Join(lines, "\n")+"\n", 0o644)
+}
+
+type deployOpts struct {
+	runner bool              // run as on a GitHub runner
+	fail   string            // FAKE_FAIL
+	vars   map[string]string // further environment
+	masked []string          // values earlier steps of the job registered
+}
+
+type deployRun struct {
+	status         int
+	stdout, stderr string
+	registered     []string // values this run registered for masking
+}
+
+// run executes a command in the scratch checkout with the fakes first on PATH, once they are verified, standard
+// output and error in separate files, and checks what it printed (checkDeployOutput), what the fakes saw (nothing
+// refused, and on a runner every credential registered before a fake consumed it), and that it left no temporary
+// files behind.
+func (r *deployRepo) run(t *testing.T, opts deployOpts, name string, args ...string) deployRun {
+	t.Helper()
+	out := t.TempDir()
+	stdoutPath, stderrPath := filepath.Join(out, "stdout"), filepath.Join(out, "stderr")
+	stdout, err := os.Create(stdoutPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stdout.Close()
+	stderr, err := os.Create(stderrPath)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer stderr.Close()
+	masked := filepath.Join(out, "masked")
+	var maskLines strings.Builder
+	for _, m := range opts.masked {
+		maskLines.WriteString("::add-mask::" + m + "\n")
+	}
+	writeFile(t, masked, maskLines.String(), 0o644)
+	_ = os.Remove(filepath.Join(r.state, "unregistered"))
+
+	vars := map[string]string{
+		"PATH":                strings.Join(append([]string{r.bin}, r.fakes.approved...), string(os.PathListSeparator)),
+		"HOME":                r.home,
+		"LANG":                "C.UTF-8",
+		"TMPDIR":              r.tmp,
+		"FAKE_STATE":          r.state,
+		"FAKE_STDOUT":         stdoutPath,
+		"FAKE_MASKED":         masked,
+		"FAKE_ETC":            r.etc,
+		"FAKE_FAIL":           opts.fail,
+		"GITHUB_STEP_SUMMARY": r.summary,
+	}
+	if opts.runner {
+		vars["GITHUB_ACTIONS"] = "true"
+	}
+	for k, v := range opts.vars {
+		vars[k] = v
+	}
+	var env []string
+	for k, v := range vars {
+		env = append(env, k+"="+v)
+	}
+	status, finished, err := r.fakes.start(t, r.dir, env, 90*time.Second, stdout, stderr, name, args...)
+	if err != nil {
+		t.Fatalf("not running '%s', which could reach the host: %v", name, err)
+	}
+	so, _ := os.ReadFile(stdoutPath)
+	se, _ := os.ReadFile(stderrPath)
+	res := deployRun{status: status, stdout: string(so), stderr: string(se)}
+	t.Logf("'%s %s' exited with status %d\n--- stdout\n%s\n--- stderr\n%s", name, strings.Join(args, " "), status, res.stdout, res.stderr)
+	if !finished {
+		t.Fatalf("'%s' did not finish in time", name)
+	}
+	res.registered = checkDeployOutput(t, res.stdout, res.stderr, opts.runner, opts.masked)
+	if summary, err := os.ReadFile(r.summary); err == nil && strings.Contains(string(summary), secretMarker) {
+		t.Errorf("the step summary shows a credential:\n%s", summary)
+	}
+	if refused, err := os.ReadFile(filepath.Join(r.state, "refused")); err == nil {
+		t.Errorf("a fake refused commands the test does not model:\n%s", refused)
+	}
+	if unregistered, err := os.ReadFile(filepath.Join(r.state, "unregistered")); err == nil {
+		t.Errorf("credentials reached a consumer before they were registered for masking:\n%s", unregistered)
+	}
+	if strings.Contains(res.stdout+res.stderr, "earlier instance") {
+		t.Errorf("the output shows a journal line of an earlier instance")
+	}
+	if data, err := os.ReadFile(filepath.Join(r.home, ".config", "ziti", "ziti-cli.json")); err != nil || string(data) != userZitiConfig {
+		t.Errorf("the user's ziti CLI configuration was changed or removed")
+	}
+	entries, err := os.ReadDir(r.tmp)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, e := range entries {
+		if e.Name() != "runner-temp" {
+			t.Errorf("'%s' left '%s' in its temporary directory", name, e.Name())
+		}
+	}
+	return res
+}
+
+// checkDeployOutput fails the test where a synthetic credential is printed. on standard output it reads the lines
+// as a runner does: a '::add-mask::' line registers its value and is not shown, and a line still showing a
+// credential after the masks registered so far is a credential printed before its registration, or never
+// registered. independently of masking, no line other than a mask command may contain a credential at all, on
+// either stream. a mask command on standard error, which the runner might show, or outside a runner, where it
+// prints the value, fails the test, as does a line that would act as a workflow command. it returns the values
+// registered.
+func checkDeployOutput(t *testing.T, stdout, stderr string, runner bool, prior []string) []string {
+	t.Helper()
+	masks := slices.Clone(prior)
+	var registered []string
+	for _, line := range strings.Split(stdout, "\n") {
+		if v, ok := strings.CutPrefix(line, "::add-mask::"); ok {
+			if !runner {
+				t.Errorf("registered a mask outside a runner, which prints the value")
+			}
+			masks = append(masks, v)
+			registered = append(registered, v)
+			continue
+		}
+		if strings.HasPrefix(line, workflowCommand) {
+			t.Errorf("standard output carries a log line that acts as a workflow command: %s", line)
+		}
+		if !strings.Contains(line, secretMarker) {
+			continue
+		}
+		shown := line
+		for _, m := range masks {
+			shown = strings.ReplaceAll(shown, m, "***")
+		}
+		if runner && strings.Contains(shown, secretMarker) {
+			t.Errorf("the runner shows a credential, printed before it was registered or never registered: %s", line)
+		} else {
+			t.Errorf("standard output prints a credential, which only the runner's masking would hide: %s", line)
+		}
+	}
+	for _, line := range strings.Split(stderr, "\n") {
+		if strings.HasPrefix(line, "::add-mask::") {
+			t.Errorf("registered a mask on standard error: %s", line)
+		}
+		if strings.HasPrefix(line, workflowCommand) {
+			t.Errorf("standard error carries a log line that acts as a workflow command: %s", line)
+		}
+		if strings.Contains(line, secretMarker) {
+			t.Errorf("standard error prints a credential: %s", line)
+		}
+	}
+	return registered
+}
+
+// consumed returns, by consumer, the digests of the credentials the fakes received
+func (r *deployRepo) consumed(t *testing.T) map[string][]string {
+	t.Helper()
+	got := map[string][]string{}
+	data, err := os.ReadFile(filepath.Join(r.state, "consumed"))
+	if err != nil {
+		return got
+	}
+	for _, line := range strings.Split(strings.TrimSpace(string(data)), "\n") {
+		if k, v, ok := strings.Cut(line, "="); ok {
+			got[k] = append(got[k], v)
+		}
+	}
+	return got
+}
+
+// wantConsumed checks that each consumer received its credential every time it was called
+func (r *deployRepo) wantConsumed(t *testing.T, want map[string]string) {
+	t.Helper()
+	got := r.consumed(t)
+	for label, value := range want {
+		if len(got[label]) == 0 {
+			t.Errorf("'%s' never received its credential", label)
+		}
+		for _, d := range got[label] {
+			if d != digest(value) {
+				t.Errorf("'%s' received a different credential than the script generated", label)
+			}
+		}
+	}
+}
+
+func (r *deployRepo) calls(t *testing.T) string {
+	t.Helper()
+	data, _ := os.ReadFile(filepath.Join(r.state, "calls"))
+	return string(data)
+}
+
+func wantRegistered(t *testing.T, res deployRun, values ...string) {
+	t.Helper()
+	for _, v := range values {
+		if !slices.Contains(res.registered, v) {
+			t.Errorf("'%s' was not registered for masking", v)
+		}
+	}
+}
+
+type deployCase struct {
+	name    string
+	args    []string
+	fail    string
+	vars    map[string]string
+	runner  bool
+	pass    bool
+	before  func(t *testing.T, r *deployRepo) // runs the script beforehand, as a kept instance
+	wants   []string                          // in either output stream
+	rejects []string                          // in neither output stream
+	check   func(t *testing.T, r *deployRepo, res deployRun)
+}
+
+func runDeployCases(t *testing.T, script string, cases []deployCase) {
+	for _, c := range cases {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDeployRepo(t)
+			if c.before != nil {
+				c.before(t, r)
+			}
+			res := r.run(t, deployOpts{runner: c.runner, fail: c.fail, vars: c.vars}, "bash", append([]string{script}, c.args...)...)
+			if (res.status == 0) != c.pass {
+				t.Fatalf("status %d, want pass=%v", res.status, c.pass)
+			}
+			assertContains(t, res.stdout+res.stderr, c.wants...)
+			for _, reject := range c.rejects {
+				if strings.Contains(res.stdout+res.stderr, reject) {
+					t.Errorf("output has '%s'", reject)
+				}
+			}
+			if c.check != nil {
+				c.check(t, r, res)
+			}
+		})
+	}
+}
+
+const dockerScript = "docker/compose/zrok2-instance/dangerous.docker.test.bash"
+
+// the generated .env holds the admin token the python steps read, and every service and the canary received the
+// values the script generated, the InfluxDB password included
+func dockerDelivered(t *testing.T, r *deployRepo) {
+	t.Helper()
+	env, err := os.ReadFile(filepath.Join(r.dir, "docker", "compose", "zrok2-instance", ".env"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	assertContains(t, string(env), "\nZROK2_ADMIN_TOKEN="+generated(1)+"\n", "\nZITI_PWD="+generated(2)+"\n",
+		"\nZROK2_DB_PASSWORD="+generated(3)+"\n", "\nZROK2_INFLUX_TOKEN="+generated(4)+"\n",
+		"\nZROK2_INFLUX_PASSWORD="+generated(5)+"\n")
+	r.wantConsumed(t, map[string]string{
+		"compose-up:ZROK2_ADMIN_TOKEN":     generated(1),
+		"compose-up:ZITI_PWD":              generated(2),
+		"compose-up:ZROK2_DB_PASSWORD":     generated(3),
+		"compose-up:ZROK2_INFLUX_TOKEN":    generated(4),
+		"compose-up:ZROK2_INFLUX_PASSWORD": generated(5),
+		"create-account:admin-token":       generated(1),
+		"enable":                           accountToken(1),
+		"influx-query":                     generated(4),
+	})
+}
+
+const dockerDown = "docker compose --profile metrics --profile canary down -v --remove-orphans"
+
+func dockerPassed(teardowns int) func(t *testing.T, r *deployRepo, res deployRun) {
+	return func(t *testing.T, r *deployRepo, res deployRun) {
+		dockerDelivered(t, r)
+		if n := strings.Count(r.calls(t), dockerDown); n != teardowns {
+			t.Errorf("the stack was torn down %d times, want %d", n, teardowns)
+		}
+	}
+}
+
+// diagnostics show selected service status and redacted, prefixed log lines
+var dockerDiagnostics = []string{"compose service status:", "    | zrok2-init state=exited", "container logs (last 100 lines each):",
+	"    | zrok2-init-1  | leak: credential [redacted] in a log line", "    | zrok2-init-1  | [redacted]",
+	"    | zrok2-init-1  | enrolling with [redacted]", "    | zrok2-init-1  | " + workflowCommand}
+
+// without every credential the logs may carry, diagnostics show the service status alone
+var (
+	dockerWithheld        = []string{"compose service status:", "    | zrok2-init state=exited", "health probes and container logs withheld"}
+	dockerWithheldRejects = []string{"container logs (last 100 lines each):", "zrok2-init-1  |", "container health details:"}
+)
+
+// keptDocker runs the docker script beforehand with --keep, failing at fail if it is given
+func keptDocker(fail string) func(t *testing.T, r *deployRepo) {
+	return func(t *testing.T, r *deployRepo) {
+		t.Helper()
+		if res := r.run(t, deployOpts{fail: fail}, "bash", dockerScript, "--keep"); (res.status == 0) != (fail == "") {
+			t.Fatalf("the kept run exited with status %d", res.status)
+		}
+	}
+}
+
+// editEnv rewrites the kept instance's .env
+func editEnv(t *testing.T, r *deployRepo, edit func(string) string) {
+	t.Helper()
+	path := filepath.Join(r.dir, "docker", "compose", "zrok2-instance", ".env")
+	data, err := os.ReadFile(path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	writeFile(t, path, edit(string(data)), 0o644)
+}
+
+// the docker compose deployment script: no generated credential, nor the canary's account token, nor anything the
+// services log, is printed; everything the commands it runs print is prefixed; on a runner each credential is
+// registered before its first use; the stack and the python steps still receive them; logs are shown only when
+// every credential in them is known; and failures still fail
+func TestDockerDeploymentScript(t *testing.T) {
+	requireTools(t, "bash", "sha256sum", "sed", "grep", "sort")
+	keep := keptDocker("")
+	runDeployCases(t, dockerScript, []deployCase{
+		{name: "run passes", pass: true, wants: []string{"dangerous.docker.test: PASSED", "the admin token is in",
+			"    | " + workflowCommand, "    | enabling with account token [redacted]"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				dockerPassed(2)(t, r, res)
+				if len(res.registered) > 0 {
+					t.Errorf("registered masks outside a runner")
+				}
+			}},
+		{name: "run passes on a runner", runner: true, pass: true, wants: []string{"    | enabling with account token [redacted]"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				dockerPassed(2)(t, r, res)
+				wantRegistered(t, res, generated(1), generated(2), generated(3), generated(4), generated(5), accountToken(1))
+			}},
+		{name: "kept stack keeps its .env", args: []string{"--keep"}, pass: true, wants: []string{"keeping stack (--keep)"},
+			check: dockerPassed(1)},
+		{name: "only clean", args: []string{"--only-clean"}, pass: true, wants: []string{"clean complete"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				if strings.Contains(r.calls(t), "compose -f") || strings.Count(r.calls(t), dockerDown) != 1 {
+					t.Errorf("--only-clean did more than tear down:\n%s", r.calls(t))
+				}
+			}},
+		{name: "stack fails to start", fail: "compose-up",
+			wants: append([]string{"FAILED at line", "dangerous.docker.test: FAILED"}, dockerDiagnostics...),
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				if strings.Count(r.calls(t), dockerDown) != 2 {
+					t.Errorf("a failed run did not tear down")
+				}
+			}},
+		{name: "stack fails to start on a runner", fail: "compose-up", runner: true, wants: dockerDiagnostics,
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				wantRegistered(t, res, generated(1), generated(2), generated(3), generated(4), generated(5))
+			}},
+		{name: "ziti agent never answers", fail: "agent-stats", runner: true,
+			wants: append([]string{"retry (30/30)", "command failed after 30 attempts"}, dockerDiagnostics...)},
+		// the services' logs carry the canary's account token, which the canary handed over to the script
+		{name: "canary fails", fail: "canary", wants: append([]string{"    | looper #0: 3 errors", "dangerous.docker.test: FAILED",
+			"a function called on this line failed (exit 1)", "    | enabling with account token [redacted]"}, dockerDiagnostics...)},
+		{name: "canary fails on a runner", fail: "canary", runner: true, wants: dockerDiagnostics,
+			check: func(t *testing.T, r *deployRepo, res deployRun) { wantRegistered(t, res, accountToken(1)) }},
+		{name: "named share unreachable", fail: "named-share", runner: true, wants: []string{"    | FAIL: named share"}},
+		{name: "canary enable fails", fail: "enable", wants: []string{"    | the zrok service returned an error"}},
+		{name: "no metrics", fail: "metrics", runner: true,
+			wants: []string{"metrics pipeline: no data in InfluxDB", "    | leak: credential [redacted] in a log line", "    | " + workflowCommand}},
+		// a separate invocation knows the .env's credentials, which redact the status it shows, but not the canary's
+		// account token in the services' logs, so it shows the status alone
+		{name: "diagnostics of a kept stack", args: []string{"--diagnostics"}, pass: true, before: keep,
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+		{name: "diagnostics of a kept stack on a runner", args: []string{"--diagnostics"}, runner: true, pass: true, before: keep,
+			wants: dockerWithheld, rejects: dockerWithheldRejects, check: func(t *testing.T, r *deployRepo, res deployRun) {
+				wantRegistered(t, res, generated(1), generated(2), generated(3), generated(4), generated(5))
+			}},
+		{name: "diagnostics of a failed stack", args: []string{"--diagnostics"}, pass: true, before: keptDocker("compose-up"),
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+		{name: "diagnostics after the canary failed", args: []string{"--diagnostics"}, pass: true, before: keptDocker("canary"),
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+		{name: "diagnostics after the canary failed on a runner", args: []string{"--diagnostics"}, runner: true, pass: true,
+			before: keptDocker("canary"), wants: dockerWithheld, rejects: dockerWithheldRejects},
+		// the .env no longer names the InfluxDB token, which the status may then show unredacted
+		{name: "diagnostics with an incomplete .env", args: []string{"--diagnostics"}, pass: true,
+			before: func(t *testing.T, r *deployRepo) {
+				keep(t, r)
+				editEnv(t, r, func(env string) string {
+					return strings.Replace(env, "\nZROK2_INFLUX_TOKEN="+generated(4)+"\n", "\n", 1)
+				})
+			},
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+		{name: "diagnostics with an incomplete .env on a runner", args: []string{"--diagnostics"}, runner: true, pass: true,
+			before: func(t *testing.T, r *deployRepo) {
+				keep(t, r)
+				editEnv(t, r, func(env string) string {
+					return strings.Replace(env, "\nZROK2_INFLUX_TOKEN="+generated(4)+"\n", "\n", 1)
+				})
+			},
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+		{name: "diagnostics of a stack whose .env is gone", args: []string{"--diagnostics"}, runner: true, pass: true,
+			before: func(t *testing.T, r *deployRepo) {
+				keep(t, r)
+				if err := os.Remove(filepath.Join(r.dir, "docker", "compose", "zrok2-instance", ".env")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+		{name: "diagnostics without an instance", args: []string{"--diagnostics"}, pass: true,
+			wants: dockerWithheld, rejects: dockerWithheldRejects},
+	})
+}
+
+const linuxScript = "nfpm/dangerous.linux.test.bash"
+
+// what the linux script generates, in order: the Ziti password, the admin token, the database password and the
+// InfluxDB token and password it passes to the bootstrap, and then the test account's password
+var linuxSecrets = []string{generated(1), generated(2), generated(3), generated(4), generated(5), fakeEnrollJWT}
+
+const linuxTestPassword = 6 // generated(linuxTestPassword) is the test account's password
+
+func linuxDelivered(canary int) func(t *testing.T, r *deployRepo) {
+	return func(t *testing.T, r *deployRepo) {
+		t.Helper()
+		r.wantConsumed(t, map[string]string{
+			"ziti-controller-bootstrap":  generated(1),
+			"ziti-login":                 generated(1),
+			"router-bootstrap":           fakeEnrollJWT,
+			"bootstrap:admin-token":      generated(2),
+			"bootstrap:ziti-password":    generated(1),
+			"bootstrap:db-password":      generated(3),
+			"bootstrap:influx-token":     generated(4),
+			"bootstrap:influx-password":  generated(5),
+			"create-account:admin-token": generated(2),
+			"enable":                     accountToken(canary),
+			"influx-query":               generated(4),
+		})
+		ctrl, err := os.ReadFile(filepath.Join(r.etc, "ctrl.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContains(t, string(ctrl), "    - "+generated(2)+"\n")
+	}
+}
+
+const linuxPurge = "sudo rm -rf /var/lib/ziti-controller"
+
+func linuxPassed(purges int) func(t *testing.T, r *deployRepo, res deployRun) {
+	return func(t *testing.T, r *deployRepo, res deployRun) {
+		linuxDelivered(2)(t, r)
+		r.wantConsumed(t, map[string]string{"create-account:test-password": generated(linuxTestPassword)})
+		if n := strings.Count(r.calls(t), linuxPurge); n != purges {
+			t.Errorf("the instance was purged %d times, want %d", n, purges)
+		}
+	}
+}
+
+// failure diagnostics: each unit's state and journal, redacted and prefixed
+var linuxDiagnostics = []string{"--- journal: zrok2-controller", "    | ActiveState=failed",
+	"    | leak: credential [redacted] in a log line", "    | [redacted]", "    | enrolling with [redacted]", "    | " + workflowCommand}
+
+// without every credential the journals may carry, diagnostics show each unit's state alone
+var (
+	linuxWithheld        = []string{"journals withheld", "--- journal: zrok2-controller", "    | ActiveState=failed", "--- journal: postgresql"}
+	linuxWithheldRejects = []string{"unit started", "leak: credential"}
+)
+
+// keptLinux runs the linux script beforehand with --keep, failing at fail if it is given
+func keptLinux(fail string) func(t *testing.T, r *deployRepo) {
+	return func(t *testing.T, r *deployRepo) {
+		t.Helper()
+		args := []string{linuxScript, "--keep", "--ziti-version", "2.0.0", "--pkg-dir", "../pkgs"}
+		if res := r.run(t, deployOpts{fail: fail}, "bash", args...); (res.status == 0) != (fail == "") {
+			t.Fatalf("the kept run exited with status %d", res.status)
+		}
+	}
+}
+
+// the linux package deployment script: no credential it generates, reads back from the bootstrap's configuration or
+// receives from the controller is printed, including by the commands it runs and in every diagnostic; everything
+// those commands print is prefixed; on a runner each credential is registered before its first use; the bootstrap,
+// services and the go step still receive them; journals are shown only when every credential in them is known; and
+// failures still fail
+func TestLinuxDeploymentScript(t *testing.T) {
+	requireTools(t, "bash", "sha256sum", "sed", "grep", "awk", "jq", "sort")
+	pkg := []string{"--ziti-version", "2.0.0", "--pkg-dir", "../pkgs"}
+	runDeployCases(t, linuxScript, []deployCase{
+		{name: "run passes", args: pkg, pass: true,
+			wants: []string{"dangerous.linux.test: PASSED", "test account created: test@example.com", "canary account created",
+				"zrok2 bootstrap completed", "    | [INFO] === Bootstrap Complete ===", "    | leak: credential [redacted] in a log line",
+				"    | share ready", "    | " + workflowCommand, "    | enabling with account token [redacted]"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				linuxPassed(2)(t, r, res)
+				if len(res.registered) > 0 {
+					t.Errorf("registered masks outside a runner")
+				}
+			}},
+		{name: "run passes on a runner", args: pkg, runner: true, pass: true, check: func(t *testing.T, r *deployRepo, res deployRun) {
+			linuxPassed(2)(t, r, res)
+			wantRegistered(t, res, append(linuxSecrets, generated(linuxTestPassword), accountToken(1), accountToken(2))...)
+		}},
+		{name: "kept instance keeps its configuration", args: append([]string{"--keep"}, pkg...), pass: true,
+			wants: []string{"keeping test instance (--keep)"}, check: linuxPassed(1)},
+		{name: "only clean", args: []string{"--only-clean"}, pass: true, wants: []string{"cleanup complete"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				if strings.Count(r.calls(t), linuxPurge) != 1 || strings.Contains(r.calls(t), "ziti ") {
+					t.Errorf("--only-clean did more than clean up:\n%s", r.calls(t))
+				}
+			}},
+		{name: "ziti login retried", args: pkg, runner: true, pass: true, vars: map[string]string{"FAKE_ZITI_LOGIN_FAILURES": "2"},
+			wants: []string{"retry (2/10): redacted ziti_login", "authentication with password [redacted] failed"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) { linuxDelivered(2)(t, r) }},
+		{name: "ziti login never succeeds", args: pkg, runner: true, vars: map[string]string{"FAKE_ZITI_LOGIN_FAILURES": "99"},
+			wants: append([]string{"command failed after 10 attempts: redacted ziti_login", "FAILED at line"}, linuxDiagnostics[:2]...)},
+		{name: "ziti controller bootstrap fails", args: pkg, fail: "ziti-bootstrap",
+			wants: []string{"    | ERROR: database init failed", "FAILED at line", "dangerous.linux.test: FAILED"}},
+		{name: "router does not start", args: pkg, fail: "start-ziti-router.service", runner: true,
+			wants: []string{"ziti-router.service failed to start", "--- journal: ziti-router.service"}},
+		{name: "zrok2 bootstrap fails before writing its configuration", args: pkg, fail: "bootstrap-before-config",
+			wants: append([]string{"zrok2-bootstrap.bash exited with status 1", "    | [ERROR] influx setup failed"}, linuxDiagnostics...)},
+		{name: "zrok2 bootstrap fails before writing its configuration on a runner", args: pkg, fail: "bootstrap-before-config",
+			runner: true, wants: linuxDiagnostics,
+			check: func(t *testing.T, r *deployRepo, res deployRun) { wantRegistered(t, res, linuxSecrets[:5]...) }},
+		{name: "zrok2 bootstrap fails with a partial configuration", args: pkg, fail: "bootstrap-partial-config",
+			wants: append([]string{"    | [ERROR] writing the controller configuration failed"}, linuxDiagnostics...)},
+		{name: "zrok2 bootstrap fails with a partial configuration on a runner", args: pkg, fail: "bootstrap-partial-config",
+			runner: true, wants: linuxDiagnostics},
+		{name: "zrok2 bootstrap fails", args: pkg, fail: "bootstrap",
+			wants: append([]string{"zrok2-bootstrap.bash exited with status 1", "    | [ERROR] zrok2 admin bootstrap failed"},
+				linuxDiagnostics...)},
+		{name: "zrok2 bootstrap fails on a runner", args: pkg, fail: "bootstrap", runner: true, wants: linuxDiagnostics,
+			check: func(t *testing.T, r *deployRepo, res deployRun) { wantRegistered(t, res, linuxSecrets[2:5]...) }},
+		{name: "test account not created", args: pkg, fail: "account", pass: true,
+			wants: []string{"could not create the test account (exit 2)", "    | panic: [POST /account][500] creating 'test@example.com' with password '[redacted]'"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) { linuxDelivered(1)(t, r) }},
+		{name: "data plane check fails", args: pkg, fail: "verify-traffic", runner: true, pass: true,
+			wants: []string{"Ziti data plane traffic verification failed", "    | enrolling with [redacted]"}},
+		// the journals carry the accounts' tokens and the test password, and an earlier instance's line, which the
+		// run's journal boundary leaves out
+		{name: "canary fails", args: pkg, fail: "canary",
+			wants: append([]string{"    | looper #0: 3 errors", "FAILED at line", "    | enabling with account token [redacted]"},
+				linuxDiagnostics...)},
+		{name: "canary fails on a runner", args: pkg, fail: "canary", runner: true,
+			wants: append([]string{"    | looper #0: 3 errors", "FAILED at line"}, linuxDiagnostics...),
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				wantRegistered(t, res, generated(linuxTestPassword), accountToken(1), accountToken(2))
+			}},
+		{name: "named share unreachable", args: pkg, fail: "named-share",
+			wants: []string{"not reachable or content mismatch", "    | share ready", "    | " + workflowCommand}},
+		{name: "no metrics", args: pkg, fail: "metrics", runner: true,
+			wants: []string{"metrics pipeline: no data in InfluxDB", "--- journal: zrok2-metrics-bridge (last 10 lines)",
+				"    | leak: credential [redacted] in a log line"}},
+		// a separate invocation reads the configuration's credentials back, which redact the state it shows, but knows
+		// neither the accounts' credentials nor where the instance's journal begins, so it shows each unit's state alone
+		{name: "diagnostics of a kept instance", args: []string{"--diagnostics"}, pass: true, before: keptLinux(""),
+			wants: linuxWithheld, rejects: linuxWithheldRejects},
+		{name: "diagnostics of a kept instance on a runner", args: []string{"--diagnostics"}, runner: true, pass: true, before: keptLinux(""),
+			wants: linuxWithheld, rejects: linuxWithheldRejects, check: func(t *testing.T, r *deployRepo, res deployRun) {
+				wantRegistered(t, res, linuxSecrets[:5]...)
+			}},
+		{name: "diagnostics after the canary failed", args: []string{"--diagnostics"}, pass: true, before: keptLinux("canary"),
+			wants: linuxWithheld, rejects: linuxWithheldRejects},
+		{name: "diagnostics after the canary failed on a runner", args: []string{"--diagnostics"}, runner: true, pass: true,
+			before: keptLinux("canary"), wants: linuxWithheld, rejects: linuxWithheldRejects},
+		// the services were given the database password and InfluxDB credentials, which no configuration records
+		{name: "diagnostics after the bootstrap failed before writing its configuration", args: []string{"--diagnostics"}, pass: true,
+			before: keptLinux("bootstrap-before-config"), wants: linuxWithheld, rejects: linuxWithheldRejects},
+		{name: "diagnostics after the bootstrap failed before writing its configuration on a runner", args: []string{"--diagnostics"},
+			runner: true, pass: true, before: keptLinux("bootstrap-before-config"), wants: linuxWithheld, rejects: linuxWithheldRejects},
+		// the configuration records the admin token and InfluxDB token, not the passwords
+		{name: "diagnostics after a partial configuration", args: []string{"--diagnostics"}, pass: true,
+			before: keptLinux("bootstrap-partial-config"), wants: linuxWithheld, rejects: linuxWithheldRejects},
+		{name: "diagnostics after a partial configuration on a runner", args: []string{"--diagnostics"}, runner: true, pass: true,
+			before: keptLinux("bootstrap-partial-config"), wants: linuxWithheld, rejects: linuxWithheldRejects,
+			check: func(t *testing.T, r *deployRepo, res deployRun) { wantRegistered(t, res, generated(2), generated(4)) }},
+		{name: "diagnostics of a failed bootstrap's complete configuration", args: []string{"--diagnostics"}, pass: true,
+			before: keptLinux("bootstrap"), wants: linuxWithheld, rejects: linuxWithheldRejects},
+		{name: "diagnostics without an instance", args: []string{"--diagnostics"}, pass: true,
+			wants: linuxWithheld, rejects: linuxWithheldRejects},
+	})
+}
+
+// the two scripts carry the same credential handling
+func TestDeploymentCredentialHandlingMatches(t *testing.T) {
+	block := func(path, end string) string {
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(data)
+		i, j := strings.Index(s, "exec {_mask_fd}>&1\n"), strings.Index(s, end)
+		if i < 0 || j < i {
+			t.Fatalf("%s has no credential handling block", path)
+		}
+		return s[i:j]
+	}
+	docker := block(dockerScript, "# ============================================================\n# Logging")
+	linux := block(linuxScript, "# the zrok2 controller configuration zrok2-bootstrap.bash writes")
+	if docker != linux {
+		t.Errorf("the credential handling in %s and %s differs", dockerScript, linuxScript)
+	}
+}
+
+// expressions the job simulations substitute, as the runner would with these values
+var deployExpressions = map[string]string{
+	"${{ steps.ziti-docker-version.outputs.ZITI_TEST_VERSION }}": "1.6.14",
+	"${{ steps.ziti-version.outputs.ZITI_TEST_VERSION }}":        "2.0.0",
+	"${{ vars.ZITI_TEST_REPO }}":                                 "",
+	"${{ vars.ZITIPAX_DEB }}":                                    "",
+	"${{ vars.ZITIPAX_RPM }}":                                    "",
+}
+
+// runJobStep runs a workflow step's script in the scratch checkout as a runner does: with its shell, its env, and
+// the masks earlier steps registered. it returns the masks registered up to and including this step.
+func (r *deployRepo) runJobStep(t *testing.T, s workflowStep, opts deployOpts, overrides map[string]string) (deployRun, []string) {
+	t.Helper()
+	runnerTemp := filepath.Join(r.tmp, "runner-temp")
+	if err := os.MkdirAll(runnerTemp, 0o755); err != nil {
+		t.Fatal(err)
+	}
+	substitute := func(v string) string {
+		for expr, value := range deployExpressions {
+			v = strings.ReplaceAll(v, expr, value)
+		}
+		v = strings.ReplaceAll(v, "${{ runner.temp }}", runnerTemp)
+		if strings.Contains(v, "${{") {
+			t.Fatalf("step '%s' has an expression this test does not model: %s", s.Name, v)
+		}
+		return v
+	}
+	vars := map[string]string{"RUNNER_TEMP": runnerTemp}
+	for k, v := range s.Env {
+		sv, ok := v.(string)
+		if !ok {
+			t.Fatalf("step '%s' env '%s' is not a string", s.Name, k)
+		}
+		vars[k] = substitute(sv)
+	}
+	for k, v := range opts.vars {
+		vars[k] = v
+	}
+	for k, v := range overrides {
+		vars[k] = v
+	}
+	opts.vars = vars
+	opts.runner = true
+	script := filepath.Join(t.TempDir(), "step.sh")
+	writeFile(t, script, substitute(s.Run), 0o644)
+	var args []string
+	switch s.Shell {
+	case "bash":
+		args = []string{"--noprofile", "--norc", "-eo", "pipefail", script}
+	case "":
+		args = []string{"-e", script}
+	default:
+		t.Fatalf("step '%s' uses shell '%s'", s.Name, s.Shell)
+	}
+	res := r.run(t, opts, "bash", args...)
+	return res, append(slices.Clone(opts.masked), res.registered...)
+}
+
+func stepIndex(t *testing.T, job, name string) int {
+	t.Helper()
+	wf, err := dd.NewFromYAML[integrationWorkflow](filepath.Join(repoRoot(t), ".github", "workflows", "integration-tests.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	steps := map[string][]workflowStep{"docker-compose": wf.Jobs.DockerCompose.Steps, "linux-deploy": wf.Jobs.LinuxDeploy.Steps}[job]
+	for i, s := range steps {
+		if s.Name == name {
+			return i
+		}
+	}
+	t.Fatalf("job '%s' has no step '%s'", job, name)
+	return -1
+}
+
+// the docker compose job on a runner: the deployment step hands the generated admin token to the python step, and
+// after a failure the diagnostics step, a separate invocation, shows the stack's status alone
+func TestDockerComposeJob(t *testing.T) {
+	requireTools(t, "bash", "python3", "sha256sum", "sed", "grep")
+	start := loadStep(t, "docker-compose", "Start zrok2 instance (built from source)")
+	python := loadStep(t, "docker-compose", "Run Python SDK integration tests")
+	dump := loadStep(t, "docker-compose", "Show stack status on failure")
+	teardown := loadStep(t, "docker-compose", "Tear down")
+	if stepIndex(t, "docker-compose", dump.Name) > stepIndex(t, "docker-compose", teardown.Name) {
+		t.Errorf("the diagnostics step runs after the tear down")
+	}
+
+	t.Run("credential handoff", func(t *testing.T) {
+		t.Parallel()
+		r := newDeployRepo(t)
+		copyFile(t, filepath.Join(repoRoot(t), "tests", "integration-workflow", "check-results.py"),
+			filepath.Join(r.dir, "tests", "integration-workflow", "check-results.py"))
+		copyFile(t, filepath.Join("testdata", "bin", "pytest"), filepath.Join(r.dir, "sdk", "python", ".venv", "bin", "pytest"))
+		res, masks := r.runJobStep(t, start, deployOpts{}, nil)
+		if res.status != 0 {
+			t.Fatalf("the deployment step failed with status %d", res.status)
+		}
+		if res, _ = r.runJobStep(t, python, deployOpts{masked: masks}, map[string]string{"FAKE_PYTEST": "pass"}); res.status != 0 {
+			t.Fatalf("the python step failed with status %d", res.status)
+		}
+		data, err := os.ReadFile(filepath.Join(r.state, "pytest.env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContains(t, string(data), "token_sha256="+digest(generated(1)))
+	})
+
+	t.Run("failure diagnostics", func(t *testing.T) {
+		t.Parallel()
+		r := newDeployRepo(t)
+		res, masks := r.runJobStep(t, start, deployOpts{fail: "canary"}, nil)
+		if res.status == 0 {
+			t.Fatalf("the deployment step passed with a failing canary")
+		}
+		res, masks = r.runJobStep(t, dump, deployOpts{masked: masks}, nil)
+		if res.status != 0 {
+			t.Errorf("the diagnostics step failed with status %d", res.status)
+		}
+		assertContains(t, res.stderr, dockerWithheld...)
+		for _, reject := range dockerWithheldRejects {
+			if strings.Contains(res.stdout+res.stderr, reject) {
+				t.Errorf("the diagnostics step printed '%s'", reject)
+			}
+		}
+		if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Errorf("the tear down failed with status %d", res.status)
+		}
+	})
+}
+
+// the linux job on a runner: the deployment step leaves the admin token in the controller configuration for the go
+// step, and after a failure the diagnostics step runs before the tear down and shows each unit's state alone
+func TestLinuxDeployJob(t *testing.T) {
+	requireTools(t, "bash", "python3", "sha256sum", "sed", "grep", "awk", "jq")
+	deploy := loadStep(t, "linux-deploy", "Run Linux deployment test (keep instance)")
+	gostep := loadStep(t, "linux-deploy", "Run Go SDK integration tests")
+	dump := loadStep(t, "linux-deploy", "Show unit status on failure")
+	teardown := loadStep(t, "linux-deploy", "Tear down Linux instance")
+	if stepIndex(t, "linux-deploy", dump.Name) > stepIndex(t, "linux-deploy", teardown.Name) {
+		t.Errorf("the diagnostics step runs after the tear down, which removes the configuration it reads")
+	}
+
+	t.Run("credential handoff", func(t *testing.T) {
+		t.Parallel()
+		r := newDeployRepo(t)
+		copyFile(t, filepath.Join(repoRoot(t), "tests", "integration-workflow", "check-results.py"),
+			filepath.Join(r.dir, "tests", "integration-workflow", "check-results.py"))
+		res, masks := r.runJobStep(t, deploy, deployOpts{}, nil)
+		if res.status != 0 {
+			t.Fatalf("the deployment step failed with status %d", res.status)
+		}
+		assertContains(t, r.calls(t), "goreleaser release --snapshot")
+		recordings, err := filepath.Abs(filepath.Join("testdata", "gotest", "recorded"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res, _ = r.runJobStep(t, gostep, deployOpts{masked: masks}, map[string]string{
+			"ZROK2_CTRL_CONFIG": filepath.Join(r.etc, "ctrl.yml"), "FAKE_GO": "pass", "FAKE_GO_RECORDINGS": recordings})
+		if res.status != 0 {
+			t.Fatalf("the go step failed with status %d", res.status)
+		}
+		data, err := os.ReadFile(filepath.Join(r.state, "go.env"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		assertContains(t, string(data), "token_sha256="+digest(generated(2)))
+	})
+
+	// the diagnostics step is a separate invocation, which shows each unit's state alone, whether the configuration
+	// was written or not, and whatever account the run created
+	for _, c := range []struct {
+		name, fail string
+		wants      []string
+		rejects    []string
+	}{
+		{"failure diagnostics", "bootstrap", linuxWithheld, linuxWithheldRejects},
+		{"failure diagnostics without the configuration", "bootstrap-before-config", linuxWithheld, linuxWithheldRejects},
+		{"failure diagnostics after the canary", "canary", linuxWithheld, linuxWithheldRejects},
+	} {
+		t.Run(c.name, func(t *testing.T) {
+			t.Parallel()
+			r := newDeployRepo(t)
+			res, masks := r.runJobStep(t, deploy, deployOpts{fail: c.fail}, nil)
+			if res.status == 0 {
+				t.Fatalf("the deployment step passed failing at '%s'", c.fail)
+			}
+			res, masks = r.runJobStep(t, dump, deployOpts{masked: masks}, nil)
+			if res.status != 0 {
+				t.Errorf("the diagnostics step failed with status %d", res.status)
+			}
+			assertContains(t, res.stderr, c.wants...)
+			for _, reject := range c.rejects {
+				if strings.Contains(res.stdout+res.stderr, reject) {
+					t.Errorf("the diagnostics step printed '%s'", reject)
+				}
+			}
+			if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
+				t.Errorf("the tear down failed with status %d", res.status)
+			}
+		})
+	}
+}
+
+// credentialBlock returns the credential handling the deployment scripts share
+func credentialBlock(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), dockerScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	s := string(data)
+	i, j := strings.Index(s, "exec {_mask_fd}>&1\n"), strings.Index(s, "# ============================================================\n# Logging")
+	if i < 0 || j < i {
+		t.Fatalf("%s has no credential handling block", dockerScript)
+	}
+	return s[i:j]
+}
+
+// the shared credential handling, run on its own: every line a command prints is redacted and prefixed; only
+// 'redacted --registering' takes a mask command, which registers its value in place of being shown; and output that
+// cannot be redacted and written fails, whether or not the command did
+func TestDeploymentRedaction(t *testing.T) {
+	requireTools(t, "bash")
+	block := filepath.Join(t.TempDir(), "block.bash")
+	writeFile(t, block, credentialBlock(t), 0o644)
+	run := func(t *testing.T, runner bool, stdout *os.File, script string) (string, string) {
+		t.Helper()
+		dir := t.TempDir()
+		errPath := filepath.Join(dir, "stderr")
+		stderr, err := os.Create(errPath)
+		if err != nil {
+			t.Fatal(err)
+		}
+		defer stderr.Close()
+		outPath := filepath.Join(dir, "stdout")
+		if stdout == nil {
+			if stdout, err = os.Create(outPath); err != nil {
+				t.Fatal(err)
+			}
+			defer stdout.Close()
+		}
+		env := []string{"PATH=" + pathWith(t), "LANG=C.UTF-8"}
+		if runner {
+			env = append(env, "GITHUB_ACTIONS=true")
+		}
+		program := "set -o errexit -o nounset -o pipefail\nsource " + block + "\n" + script
+		status, finished := execute(t, dir, env, 30*time.Second, stdout, stderr, "bash", "-c", program)
+		if !finished || status != 0 {
+			t.Fatalf("the test program exited with status %d", status)
+		}
+		so, _ := os.ReadFile(outPath)
+		se, _ := os.ReadFile(errPath)
+		return string(so), string(se)
+	}
+	// a command printing a known credential, a would-be workflow command and a mask command, and failing
+	const failing = `register_secret SYNTHSECRET-known
+s=0; redacted bash -c 'echo "uses SYNTHSECRET-known"; echo "::warning::SYNTHCOMMAND x" >&2; echo "::add-mask::not-a-secret"; exit 3' || s=$?
+echo "status $s" >&2`
+
+	t.Run("every line is redacted and prefixed", func(t *testing.T) {
+		for _, runner := range []bool{false, true} {
+			stdout, stderr := run(t, runner, nil, failing)
+			checkDeployOutput(t, stdout, stderr, runner, nil)
+			assertContains(t, stdout, "    | uses [redacted]\n", "    | ::warning::SYNTHCOMMAND x\n", "    | ::add-mask::not-a-secret\n")
+			assertContains(t, stderr, "status 3")
+		}
+	})
+
+	// as the canary hands its token over: the value is registered once, by the script, and on a runner masked; a
+	// mask command anywhere but at the start of a line is shown as any other. the script itself keeps the value, so
+	// that everything it shows later, such as a service's log, is redacted with it, on a runner or not.
+	const handover = `redacted --registering bash -c 'echo "::add-mask::SYNTHSECRET-handed"; echo "enabling SYNTHSECRET-handed"; echo " ::add-mask::indented"'
+redacted bash -c 'echo "a later log line with SYNTHSECRET-handed"'
+redact "later SYNTHSECRET-handed"; echo "${_redacted}" >&2`
+	t.Run("a registering command hands a credential over", func(t *testing.T) {
+		stdout, stderr := run(t, true, nil, handover)
+		registered := checkDeployOutput(t, stdout, stderr, true, nil)
+		if !slices.Equal(registered, []string{"SYNTHSECRET-handed"}) {
+			t.Errorf("registered %v, want the handed-over credential once", registered)
+		}
+		assertContains(t, stdout, "    | enabling [redacted]\n", "    |  ::add-mask::indented\n",
+			"    | a later log line with [redacted]\n")
+		assertContains(t, stderr, "later [redacted]\n")
+	})
+	t.Run("a registering command outside a runner", func(t *testing.T) {
+		stdout, stderr := run(t, false, nil, handover)
+		checkDeployOutput(t, stdout, stderr, false, nil)
+		assertContains(t, stdout, "    | enabling [redacted]\n", "    | a later log line with [redacted]\n")
+		assertContains(t, stderr, "later [redacted]\n")
+	})
+	t.Run("only a registering command takes a mask command", func(t *testing.T) {
+		stdout, stderr := run(t, true, nil, `redacted bash -c 'echo "::add-mask::not-handed"'`)
+		if registered := checkDeployOutput(t, stdout, stderr, true, nil); len(registered) > 0 {
+			t.Errorf("registered %v", registered)
+		}
+		assertContains(t, stdout, "    | ::add-mask::not-handed\n")
+	})
+
+	// standard output that cannot be written: /dev/full fails every write
+	full := func(t *testing.T) *os.File {
+		t.Helper()
+		f, err := os.OpenFile("/dev/full", os.O_WRONLY, 0)
+		if err != nil {
+			t.Skipf("no /dev/full: %v", err)
+		}
+		t.Cleanup(func() { f.Close() })
+		return f
+	}
+	t.Run("a failed command stays failed when its output cannot be written", func(t *testing.T) {
+		_, stderr := run(t, false, full(t), `s=0; redacted bash -c 'echo out; exit 3' || s=$?; echo "status $s" >&2`)
+		assertContains(t, stderr, "status 3")
+	})
+	t.Run("a passing command fails when its output cannot be written", func(t *testing.T) {
+		_, stderr := run(t, false, full(t), `s=0; redacted bash -c 'echo out' || s=$?; echo "status $s" >&2`)
+		if strings.Contains(stderr, "status 0") || !strings.Contains(stderr, "status ") {
+			t.Errorf("the redaction's failure was not returned:\n%s", stderr)
+		}
+	})
+}
+
+// the preflight and the scripts' PATH, with harmless stand-ins for the fakes, the approved utilities and the host's
+// commands: a deployment script starts only on a PATH of the fakes and approved commands alone, where every command
+// it would run on the host resolves to its fake, and otherwise nothing runs; and on that PATH a host command without a
+// fake does not resolve at all
+func TestDeployPreflight(t *testing.T) {
+	requireTools(t, "bash")
+	bash, err := exec.LookPath("bash")
+	if err != nil {
+		t.Fatal(err)
+	}
+	commands := []string{"docker", "sudo"}
+	type standIns struct {
+		h                           hostFakes
+		root, approved, host, marks string
+		env                         []string
+	}
+	setup := func(t *testing.T, deploy string) standIns {
+		t.Helper()
+		root := t.TempDir()
+		si := standIns{root: root, approved: filepath.Join(root, "approved"), host: filepath.Join(root, "host"),
+			marks: filepath.Join(root, "marks")}
+		fakes := filepath.Join(root, "fakes")
+		for _, d := range []string{fakes, si.approved, si.host, si.marks} {
+			if err := os.MkdirAll(d, 0o755); err != nil {
+				t.Fatal(err)
+			}
+		}
+		standIn := func(path, mark string) {
+			writeFile(t, path, "#!"+bash+"\n: > \""+si.marks+"/"+mark+"\"\n", 0o755)
+		}
+		for _, c := range append(slices.Clone(commands), "zrok2-bootstrap") {
+			standIn(filepath.Join(fakes, c), "fake-"+c)
+		}
+		// the host has the faked commands and one more, which nothing fakes
+		for _, c := range append(slices.Clone(commands), "newtool") {
+			standIn(filepath.Join(si.host, c), "host-"+c)
+		}
+		standIn(filepath.Join(si.approved, "ordinary"), "approved-ordinary")
+		writeFile(t, filepath.Join(root, "deploy.bash"), deploy+": > \""+si.marks+"/deployed\"\n", 0o644)
+		si.h = hostFakes{dir: fakes, approved: []string{si.approved}, commands: commands,
+			paths: []string{filepath.Join(fakes, "zrok2-bootstrap")}}
+		si.env = []string{"PATH=" + fakes + string(os.PathListSeparator) + si.approved}
+		return si
+	}
+	marked := func(t *testing.T, marks string) []string {
+		t.Helper()
+		entries, err := os.ReadDir(marks)
+		if err != nil {
+			t.Fatal(err)
+		}
+		var names []string
+		for _, e := range entries {
+			names = append(names, e.Name())
+		}
+		return names
+	}
+	start := func(t *testing.T, si standIns) (int, string, error) {
+		t.Helper()
+		var out strings.Builder
+		status, _, err := si.h.start(t, si.root, si.env, 30*time.Second, &out, &out, bash, "-e", "deploy.bash")
+		return status, out.String(), err
+	}
+
+	t.Run("every command reaches its fake", func(t *testing.T) {
+		si := setup(t, "docker\nsudo\nordinary\n")
+		if status, out, err := start(t, si); err != nil || status != 0 {
+			t.Fatalf("the stand-in deployment did not run to completion: status %d, %v\n%s", status, err, out)
+		}
+		if got := marked(t, si.marks); !slices.Equal(got, []string{"approved-ordinary", "deployed", "fake-docker", "fake-sudo"}) {
+			t.Errorf("ran %v", got)
+		}
+	})
+	t.Run("a host command without a fake does not resolve", func(t *testing.T) {
+		si := setup(t, "docker\nnewtool\n")
+		status, out, err := start(t, si)
+		if err != nil {
+			t.Fatalf("preflight refused a complete set of fakes: %v", err)
+		}
+		if status != 127 || !strings.Contains(out, "newtool: command not found") {
+			t.Errorf("the stand-in deployment exited with status %d, want 127 for an unresolved command:\n%s", status, out)
+		}
+		if got := marked(t, si.marks); !slices.Equal(got, []string{"fake-docker"}) {
+			t.Errorf("ran %v", got)
+		}
+	})
+	for _, c := range []struct {
+		name       string
+		breakFakes func(t *testing.T, si *standIns)
+		want       string
+	}{
+		{"a missing fake", func(t *testing.T, si *standIns) {
+			if err := os.Remove(filepath.Join(si.h.dir, "docker")); err != nil {
+				t.Fatal(err)
+			}
+		}, "'docker' resolves to '"},
+		{"a fake that is not executable", func(t *testing.T, si *standIns) {
+			if err := os.Chmod(filepath.Join(si.h.dir, "sudo"), 0o644); err != nil {
+				t.Fatal(err)
+			}
+		}, "is not an executable file"},
+		{"a fake named by path that is missing", func(t *testing.T, si *standIns) {
+			if err := os.Remove(si.h.paths[0]); err != nil {
+				t.Fatal(err)
+			}
+		}, "zrok2-bootstrap' is missing"},
+		{"a command found ahead of its fake", func(t *testing.T, si *standIns) {
+			si.env = []string{"PATH=" + si.host + string(os.PathListSeparator) + si.h.dir + string(os.PathListSeparator) + si.approved}
+		}, "'docker' resolves to '"},
+		{"a directory on PATH that is not approved", func(t *testing.T, si *standIns) {
+			si.env = []string{"PATH=" + si.h.dir + string(os.PathListSeparator) + si.approved + string(os.PathListSeparator) + si.host}
+		}, "PATH is '"},
+		{"an approved directory holding a host command", func(t *testing.T, si *standIns) {
+			if err := os.Symlink(filepath.Join(si.host, "docker"), filepath.Join(si.approved, "docker")); err != nil {
+				t.Fatal(err)
+			}
+		}, "include the host command 'docker'"},
+	} {
+		t.Run(c.name+" stops the deployment before it starts", func(t *testing.T) {
+			si := setup(t, "docker\nsudo\nordinary\n")
+			c.breakFakes(t, &si)
+			_, _, err := start(t, si)
+			if err == nil || !strings.Contains(err.Error(), c.want) {
+				t.Fatalf("preflight returned %v, want an error with '%s'", err, c.want)
+			}
+			if got := marked(t, si.marks); len(got) > 0 {
+				t.Errorf("ran %v before the preflight refused", got)
+			}
+		})
+	}
+}

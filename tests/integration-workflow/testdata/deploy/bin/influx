@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# stands in for the influx CLI in the deployment script tests. FAKE_FAIL 'metrics' leaves the bucket empty.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+token=""
+while (( $# )); do
+    [[ "$1" == "--token" ]] && token="$2"
+    shift
+done
+fake_consume influx-query "${token}"
+fake_fails metrics || printf ',result,table,_value\n,_result,0,12\n'

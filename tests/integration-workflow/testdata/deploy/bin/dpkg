@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# stands in for dpkg in the deployment script tests; it installs and removes nothing
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "dpkg $*"
+fake_command_line

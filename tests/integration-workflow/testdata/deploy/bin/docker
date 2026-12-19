@@ -1,0 +1,130 @@
+#!/usr/bin/env bash
+# stands in for docker in the deployment script tests. 'compose up' and the canary receive the instance's
+# credentials from its .env, as compose would; logs, status and diagnostics print every credential the services were
+# given, as a careless service might;
+# 'compose run --rm canary' runs the canary command extracted from compose.canary.yml ($FAKE_STATE/canary.sh) with
+# the environment that file declares ($FAKE_STATE/canary.env), as the container would get it.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "docker $*"
+
+unexpected() { echo "fake docker: unexpected 'docker $*'" >&2; echo "docker $*" >> "${FAKE_STATE}/refused"; exit 99; }
+
+if [[ "${1:-}" == "inspect" ]]; then
+    printf '/zrok2-instance-%s-1 status=exited exit=1 health={"Status":"unhealthy","Log":[{"Output":"%s"}]}\n' \
+        zrok2-init "probe printed Token: SYNTHSECRET-session-probe" ziti-router "probe ok"
+    exit 0
+fi
+[[ "${1:-}" == "compose" ]] || unexpected "$@"
+shift
+
+dir="${PWD}"
+files=()
+while (( $# )); do
+    case "$1" in
+        -f)        files+=("$2"); shift 2 ;;
+        --profile) shift 2 ;;
+        *)         break ;;
+    esac
+done
+(( ${#files[@]} == 0 )) || dir="$(dirname "${files[0]}")"
+env_file="${dir}/.env"
+
+run_canary() {
+    # compose interpolates from the caller's environment first, then from .env
+    local line k v tmpl vars=()
+    while IFS= read -r line; do
+        k="${line%%=*}"
+        v="${line#*=}"
+        [[ -v "${k}" ]] || export "${k}=${v}"
+    done <<< "$(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "${env_file}")"
+    while IFS= read -r line; do
+        k="${line%%=*}"
+        tmpl="${line#*=}"
+        set +o nounset
+        v="$(eval "printf '%s' \"${tmpl}\"")"
+        set -o nounset
+        vars+=("${k}=${v}")
+    done < "${FAKE_STATE}/canary.env"
+    exec env -i PATH="${PATH}" FAKE_STATE="${FAKE_STATE}" FAKE_STDOUT="${FAKE_STDOUT}" \
+        FAKE_MASKED="${FAKE_MASKED:-}" FAKE_FAIL="${FAKE_FAIL:-}" FAKE_ETC="${FAKE_ETC:-}" \
+        "${vars[@]}" bash -c "$(<"${FAKE_STATE}/canary.sh")"
+}
+
+cmd="${1:-}"
+shift || true
+case "${cmd}" in
+    down)
+        exit 0 ;;
+    restart)
+        fake_command_line
+        exit 0 ;;
+    up)
+        for k in ZROK2_ADMIN_TOKEN ZITI_PWD ZROK2_DB_PASSWORD ZROK2_INFLUX_TOKEN ZROK2_INFLUX_PASSWORD; do
+            v="$(fake_env_value "${env_file}" "${k}")"
+            fake_consume "compose-up:${k}" "${v}"
+            fake_service_log "${v}"
+        done
+        fake_command_line
+        if fake_fails compose-up; then
+            echo "dependency failed to start: container zrok2-instance-zrok2-init-1 exited (1)" >&2
+            exit 1
+        fi
+        echo " Container zrok2-instance-zrok2-controller-1  Healthy"
+        exit 0 ;;
+    run)
+        [[ "$*" == "--rm canary" ]] || unexpected compose run "$@"
+        run_canary ;;
+    ps)
+        if [[ "$*" == *-q* ]]; then
+            printf 'c0ffee01\nc0ffee02\n'
+        else
+            printf 'zrok2-init state=exited health= exit=1\nzrok2-controller state=running health=healthy exit=0\n'
+        fi
+        exit 0 ;;
+    logs)
+        mapfile -t secrets <<< "$(fake_service_secrets)"
+        { fake_leak "${secrets[@]}"; fake_command_line; } | sed 's/^/zrok2-init-1  | /'
+        echo "zrok2-controller-1  | [INFO] controller started"
+        exit 0 ;;
+    exec)
+        [[ "${1:-}" == "-T" ]] && shift
+        svc="${1:-}"
+        shift || true
+        case "${svc} ${1:-}" in
+            "ziti-controller ziti"|"ziti-router ziti")
+                if fake_fails agent-stats; then
+                    echo "error: unable to reach the agent" >&2
+                    exit 1
+                fi
+                echo "stats ok"
+                fake_command_line
+                exit 0 ;;
+            "ziti-controller sh")
+                echo "events section inserted"
+                fake_command_line
+                exit 0 ;;
+            "ziti-controller wc")
+                echo "0 /ziti-controller/fabric-usage.json"
+                exit 0 ;;
+            "zrok2-controller curl")
+                exit 0 ;;
+            "influxdb influx")
+                token=""
+                while (( $# )); do
+                    [[ "$1" == "--token" ]] && token="$2"
+                    shift
+                done
+                fake_consume influx-query "${token}"
+                fake_fails metrics || printf ',result,table,_value\n,_result,0,12\n'
+                exit 0 ;;
+            "rabbitmq rabbitmqctl")
+                mapfile -t secrets <<< "$(fake_service_secrets)"
+                printf 'Timeout: 60.0 seconds ...\nevents\t0\n'
+                fake_leak "${secrets[@]}"
+                fake_command_line
+                exit 0 ;;
+        esac ;;
+esac
+unexpected compose "${cmd}" "$@"

@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# stands in for node in the deployment script tests
+exit 0

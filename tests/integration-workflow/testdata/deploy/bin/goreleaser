@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# stands in for goreleaser in the deployment script tests: it leaves an empty zrok2 package in dist
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "goreleaser $*"
+fake_command_line
+mkdir -p dist
+: > dist/zrok2_2.0.0~fake_amd64.deb

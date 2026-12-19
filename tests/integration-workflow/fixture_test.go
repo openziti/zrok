@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"errors"
+	"io"
 	"io/fs"
 	"os"
 	"os/exec"
@@ -103,6 +104,19 @@ type result struct {
 // such a leftover is killed through the group, which holds only processes this test started.
 func run(t *testing.T, dir string, env []string, timeout time.Duration, name string, args ...string) result {
 	t.Helper()
+	var out bytes.Buffer
+	status, finished := execute(t, dir, env, timeout, &out, &out, name, args...)
+	if !finished {
+		t.Fatalf("'%s' did not finish within %s:\n%s", name, timeout, out.String())
+	}
+	t.Logf("'%s' exited with status %d:\n%s", name, status, out.String())
+	return result{status: status, output: out.String()}
+}
+
+// execute runs a command as run does, with its standard output and error going where given. it returns the exit
+// status, and false if the command was killed for running past the timeout.
+func execute(t *testing.T, dir string, env []string, timeout time.Duration, stdout, stderr io.Writer, name string, args ...string) (int, bool) {
+	t.Helper()
 	ctx, cancel := context.WithTimeout(context.Background(), timeout)
 	defer cancel()
 	cmd := exec.CommandContext(ctx, name, args...)
@@ -111,9 +125,8 @@ func run(t *testing.T, dir string, env []string, timeout time.Duration, name str
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error { return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) }
 	cmd.WaitDelay = 5 * time.Second
-	var out bytes.Buffer
-	cmd.Stdout = &out
-	cmd.Stderr = &out
+	cmd.Stdout = stdout
+	cmd.Stderr = stderr
 	err := cmd.Run()
 	pgid := cmd.Process.Pid
 	if syscall.Kill(-pgid, 0) == nil {
@@ -121,7 +134,7 @@ func run(t *testing.T, dir string, env []string, timeout time.Duration, name str
 		t.Errorf("processes started by '%s' outlived it", name)
 	}
 	if ctx.Err() != nil {
-		t.Fatalf("'%s' did not finish within %s:\n%s", name, timeout, out.String())
+		return -1, false
 	}
 	status := 0
 	var exitErr *exec.ExitError
@@ -130,8 +143,7 @@ func run(t *testing.T, dir string, env []string, timeout time.Duration, name str
 	} else if err != nil {
 		t.Fatalf("unable to run '%s': %v", name, err)
 	}
-	t.Logf("'%s' exited with status %d:\n%s", name, status, out.String())
-	return result{status: status, output: out.String()}
+	return status, true
 }
 
 // assertNoSecrets fails the test if the output contains any synthetic credential.

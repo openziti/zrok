@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# stands in for systemctl in the deployment script tests. FAKE_FAIL 'start-<unit>' fails a start and
+# 'inactive-<unit>' keeps a unit inactive; status prints the services' credentials, as a careless unit's log lines
+# in it might.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "systemctl $*"
+quiet=0
+args=()
+for a in "$@"; do
+    case "${a}" in
+        --quiet) quiet=1 ;;
+        --no-pager) ;;
+        *) args+=("${a}") ;;
+    esac
+done
+case "${args[0]:-}" in
+    is-active)
+        fake_fails "inactive-${args[1]}" && exit 3
+        (( quiet )) || echo active
+        exit 0 ;;
+    start)
+        if fake_fails "start-${args[1]}"; then
+            echo "Job for ${args[1]} failed because the control process exited with error code." >&2
+            exit 1
+        fi
+        exit 0 ;;
+    show)
+        printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1\n'
+        exit 0 ;;
+    status)
+        echo "x ${args[1]}.service - fake unit"
+        mapfile -t secrets <<< "$(fake_service_secrets)"
+        fake_leak "${secrets[@]}"
+        fake_command_line
+        exit 3 ;;
+    stop|restart|enable|daemon-reload)
+        exit 0 ;;
+esac
+echo "fake systemctl: unexpected '$*'" >&2
+echo "systemctl $*" >> "${FAKE_STATE}/refused"
+exit 99

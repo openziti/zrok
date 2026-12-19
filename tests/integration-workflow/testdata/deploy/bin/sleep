@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# stands in for sleep in the deployment script tests, so that retries and waits do not
+exit 0

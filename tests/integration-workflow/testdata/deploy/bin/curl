@@ -1,0 +1,28 @@
+#!/usr/bin/env bash
+# stands in for curl in the deployment script tests; it connects to nothing. the named share is reachable once the
+# share has started and said so, as through the real frontend; FAKE_FAIL 'named-share' makes it unreachable.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+url=""
+for a in "$@"; do
+    [[ "${a}" == http://* || "${a}" == https://* ]] && url="${a}"
+done
+fake_record "curl ${url}"
+case "${url}" in
+    https://get.openziti.io/install.bash)
+        echo "# fake install.bash" ;;
+    */api/v2/versions|*/api/v1/version)
+        echo '{"controllerVersion":"v2.0.0-fake"}' ;;
+    http://127.0.0.1:*/|http://citest-*)
+        for (( i = 0; i < 100; i++ )); do
+            [[ -f "${FAKE_STATE}/share-ready" ]] && break
+            command -p sleep 0.05
+        done
+        fake_fails named-share && exit 22
+        echo "<html>served by the zrok test endpoint</html>" ;;
+    *)
+        echo "fake curl: unexpected '$*'" >&2
+        echo "curl $*" >> "${FAKE_STATE}/refused"
+        exit 99 ;;
+esac

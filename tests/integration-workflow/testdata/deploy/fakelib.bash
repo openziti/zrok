@@ -1,0 +1,92 @@
+# shared by the fake commands of the deployment script tests (deploy_test.go). nothing here touches the host: the
+# fakes record what they were asked in FAKE_STATE and answer from synthetic data.
+#
+#   FAKE_STATE   the test's record directory
+#   FAKE_STDOUT  the file receiving the script's standard output, read to see what it registered for masking
+#   FAKE_MASKED  values earlier steps of the job registered, one '::add-mask::' line each (optional)
+#   FAKE_FAIL    comma-separated points at which a fake fails
+#   FAKE_ETC     stands in for /etc/zrok2
+#
+# every synthetic credential contains SYNTHSECRET, so a test can find any of them in any output. fakes print
+# credentials only where the script claims to protect the output (container logs, journals, bootstrap output, ziti
+# login and the other commands it runs redacted), so that a leak there shows; elsewhere they behave like the real
+# commands, which print none. a service's log carries every credential the service was given, kept in
+# $FAKE_STATE/service-secrets, so that a log shown when the script cannot know them all leaks one.
+
+fake_record() { printf '%s\n' "$*" >> "${FAKE_STATE}/calls"; }
+
+fake_fails() { [[ ",${FAKE_FAIL:-}," == *",$1,"* ]]; }
+
+fake_digest() { printf '%s' "$1" | sha256sum | cut -d' ' -f1; }
+
+# the next value of a per-name counter, starting at 1
+fake_next() {
+    local f="${FAKE_STATE}/counter-$1" n=0
+    [[ -f "${f}" ]] && n="$(<"${f}")"
+    n=$(( n + 1 ))
+    printf '%s' "${n}" > "${f}"
+    printf '%s' "${n}"
+}
+
+# fake_registered <value> [attempts]: whether the value was registered for masking, in this step's output or an
+# earlier step's. output relayed through a pipe arrives late, so a consumer may wait for it briefly.
+fake_registered() {
+    local value="$1" attempts="${2:-1}" i files=("${FAKE_STDOUT}")
+    [[ -n "${FAKE_MASKED:-}" ]] && files+=("${FAKE_MASKED}")
+    for (( i = 0; i < attempts; i++ )); do
+        if grep -qxF -- "::add-mask::${value}" "${files[@]}" 2>/dev/null; then
+            return 0
+        fi
+        command -p sleep 0.05
+    done
+    return 1
+}
+
+# fake_consume <label> <value> [attempts]: records that a consumer received a credential, as a digest, and on a
+# runner whether it had been registered for masking when it was used
+fake_consume() {
+    local label="$1" value="$2"
+    printf '%s=%s\n' "${label}" "$(fake_digest "${value}")" >> "${FAKE_STATE}/consumed"
+    if [[ "${GITHUB_ACTIONS:-}" == "true" ]] && ! fake_registered "${value}" "${3:-1}"; then
+        printf '%s\n' "${label}" >> "${FAKE_STATE}/unregistered"
+    fi
+}
+
+# fake_service_log <value...>: records credentials a service was given, which its log will carry from then on
+fake_service_log() {
+    local v
+    for v in "$@"; do
+        [[ -n "${v}" ]] && printf '%s\n' "${v}" >> "${FAKE_STATE}/service-secrets"
+    done
+    return 0
+}
+
+# the credentials the services' logs carry
+fake_service_secrets() {
+    [[ -f "${FAKE_STATE}/service-secrets" ]] || return 0
+    sort -u "${FAKE_STATE}/service-secrets"
+}
+
+# lines a careless service or tool might print: the values given, a ziti session token and an enrollment JWT
+fake_leak() {
+    local v
+    for v in "$@"; do
+        [[ -n "${v}" ]] && printf 'leak: credential %s in a log line\n' "${v}"
+    done
+    printf 'Token: SYNTHSECRET-session-%s\n' "$(fake_next session)"
+    printf 'enrolling with eyJSYNTHSECRETjwt.eyJzdWIiOiJyb3V0ZXIifQ.c2lnbmF0dXJl\n'
+}
+
+# a harmless log line that would act as a workflow command if the scripts showed it unprefixed. every source whose
+# output the scripts show prints it: diagnostics (a journal, a container's log, a broker's queue listing) and the
+# commands they run (the bootstraps, the canary, account creation, the named share and the others), so that output
+# reaching the log unprefixed shows.
+fake_command_line() {
+    printf '::warning::SYNTHCOMMAND a log line acting as a workflow command\n'
+}
+
+# reads KEY=value lines from an env file without running it
+fake_env_value() {
+    local file="$1" key="$2"
+    sed -n "s/^${key}=//p" "${file}" 2>/dev/null | tail -n 1
+}

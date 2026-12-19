@@ -1,0 +1,71 @@
+#!/usr/bin/env bash
+# stands in for the ziti CLI in the deployment script tests. 'edge login' receives the password, prints a session
+# token and saves it under $XDG_CONFIG_HOME (or ~/.config), as the real one does; the first FAKE_ZITI_LOGIN_FAILURES
+# logins fail, printing the password. the other management commands need that saved session. 'edge create
+# edge-router -to' writes a synthetic enrollment JWT and prints it. 'ops verify traffic' prints credentials as well;
+# FAKE_FAIL 'verify-traffic' fails it.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "ziti ${1:-} ${2:-} ${3:-}"
+arg_after() {
+    local want="$1"
+    shift
+    while (( $# )); do
+        [[ "$1" == "${want}" ]] && { printf '%s' "$2"; return; }
+        shift
+    done
+}
+session_file="${XDG_CONFIG_HOME:-${HOME}/.config}/ziti/ziti-cli.json"
+need_session() {
+    if ! grep -q 'SYNTHSECRET-session' "${session_file}" 2>/dev/null; then
+        echo "error: not logged in: no session in '${session_file}'" >&2
+        exit 1
+    fi
+}
+case "${1:-} ${2:-}" in
+    "edge create"|"edge list"|"ops verify")
+        need_session ;;
+esac
+case "${1:-} ${2:-}" in
+    "agent stats")
+        echo "stats ok"
+        fake_command_line ;;
+    "edge login")
+        pwd="$(arg_after --password "$@")"
+        fake_consume ziti-login "${pwd}"
+        n="$(fake_next login)"
+        if (( n <= ${FAKE_ZITI_LOGIN_FAILURES:-0} )); then
+            echo "error: authentication with password ${pwd} failed" >&2
+            exit 1
+        fi
+        echo "Token: SYNTHSECRET-session-login${n}"
+        mkdir -p "$(dirname "${session_file}")"
+        printf '{"default":{"token":"SYNTHSECRET-session-login%s"}}\n' "${n}" > "${session_file}"
+        echo "Saving identity 'default' to ${session_file}" ;;
+    "edge create")
+        case "${3:-}" in
+            edge-router)
+                file="$(arg_after -to "$@")"
+                printf 'eyJSYNTHSECRETenroll.eyJzdWIiOiJyb3V0ZXIxIn0.c2lnbmF0dXJl\n' > "${file}"
+                echo "New edge router ${4} created with id: r1"
+                echo "enrollment JWT: $(<"${file}")" ;;
+            *)
+                echo "New ${3} ${4} created with id: p1" ;;
+        esac
+        fake_command_line ;;
+    "edge list")
+        echo '{"data":[{"isOnline":true}]}' ;;
+    "ops verify")
+        fake_leak
+        fake_command_line
+        if fake_fails verify-traffic; then
+            echo "traffic verification failed" >&2
+            exit 1
+        fi
+        echo "traffic verified" ;;
+    *)
+        echo "fake ziti: unexpected '$*'" >&2
+        echo "ziti $*" >> "${FAKE_STATE}/refused"
+        exit 99 ;;
+esac

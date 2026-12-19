@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# stands in for dpkg-query in the deployment script tests: the Ziti packages are at the requested version
+echo "${FAKE_ZITI_DEB_VERSION:-2.0.0}"

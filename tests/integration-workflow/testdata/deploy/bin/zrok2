@@ -1,0 +1,63 @@
+#!/usr/bin/env bash
+# stands in for the zrok2 CLI in the deployment script tests. 'admin create account' receives the admin token and
+# prints a new synthetic account token; FAKE_FAIL 'account' fails it for test@example.com, printing the password.
+# the controller's log carries every account's token and password from then on. 'enable' receives an account token,
+# which on a runner must already be registered for masking, and prints it. 'test endpoint' and
+# 'share public' run until stopped. FAKE_FAIL 'canary' and 'enable' fail those commands.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "zrok2 ${1:-} ${2:-}"
+forever() { exec "$(command -pv sleep)" 60; }
+case "${1:-} ${2:-}" in
+    "version "*)
+        echo "v2.0.0-fake" ;;
+    "admin create")
+        [[ "${3:-}" == "account" ]] || { echo "fake zrok2: unexpected '$*'" >&2; exit 99; }
+        fake_consume create-account:admin-token "${ZROK2_ADMIN_TOKEN:-}"
+        if [[ "${4}" == "test@example.com" ]]; then
+            fake_consume create-account:test-password "${5}"
+            if fake_fails account; then
+                echo "panic: [POST /account][500] creating '${4}' with password '${5}'" >&2
+                exit 2
+            fi
+        fi
+        fake_command_line >&2
+        token="SYNTHSECRETacct$(fake_next account)"
+        fake_service_log "${token}" "${5}"
+        echo "${token}" ;;
+    "enable "*)
+        fake_consume enable "${2}" 40
+        if fake_fails enable; then
+            echo "the zrok service returned an error" >&2
+            exit 1
+        fi
+        fake_service_log "${2}"
+        fake_command_line
+        echo "enabling with account token ${2}"
+        echo "the zrok environment was successfully enabled..." ;;
+    "test canary")
+        fake_command_line
+        if fake_fails canary; then
+            echo "looper #0: 3 errors" >&2
+            exit 1
+        fi
+        echo "total: 3 loops, 768 B, 0 errors, 0 mismatches" ;;
+    "test endpoint")
+        forever ;;
+    "create name")
+        fake_command_line
+        echo "created name '${3:-}'" ;;
+    "share public")
+        echo "share ready" >&2
+        fake_command_line >&2
+        : > "${FAKE_STATE}/share-ready"
+        forever ;;
+    "disable "*)
+        fake_command_line
+        echo "environment disabled" ;;
+    *)
+        echo "fake zrok2: unexpected '$*'" >&2
+        echo "zrok2 $*" >> "${FAKE_STATE}/refused"
+        exit 99 ;;
+esac

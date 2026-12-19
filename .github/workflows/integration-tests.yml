@@ -130,11 +130,12 @@ jobs:
           export ZROK2_ADMIN_TOKEN
           bash sdk/python/examples/test-examples.bash
 
-      - name: Dump container logs on failure
+      # each service's state, redacted with the credentials in the instance's .env. the deployment step shows the
+      # container logs itself when it fails: this separate invocation cannot know every credential they carry, the
+      # canary's account token among them, so it withholds them.
+      - name: Show stack status on failure
         if: failure()
-        run: |
-          cd docker/compose/zrok2-instance
-          docker compose logs --tail=200 || true
+        run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --diagnostics
 
       - name: Tear down
         if: always()
@@ -232,18 +233,14 @@ jobs:
           python3 tests/integration-workflow/check-results.py --format gotest --exit-status "${status}" \
             --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
 
+      # each unit's state, redacted with the credentials in the controller configuration. the deployment step shows
+      # the journals itself when it fails: this separate invocation knows neither every credential they carry nor
+      # where the instance's journal begins, so it withholds them. it runs before the tear down, which removes that
+      # configuration.
+      - name: Show unit status on failure
+        if: failure()
+        run: bash ./nfpm/dangerous.linux.test.bash --diagnostics
+
       - name: Tear down Linux instance
         if: always()
         run: bash ./nfpm/dangerous.linux.test.bash --only-clean
-
-      - name: Dump journals on failure
-        if: failure()
-        run: |
-          for svc in ziti-controller ziti-router \
-            zrok2-controller zrok2-frontend \
-            zrok2-metrics-bridge rabbitmq-server \
-            postgresql influxdb; do
-            echo "=== ${svc} ==="
-            sudo journalctl -u "${svc}" \
-              --no-pager -n 200 2>/dev/null || true
-          done

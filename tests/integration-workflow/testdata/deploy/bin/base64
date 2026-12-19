@@ -1,0 +1,9 @@
+#!/usr/bin/env bash
+# stands in for base64 in the deployment script tests. the scripts generate their secrets with
+# 'head -c N /dev/urandom | base64 -w0'; this prints the next synthetic secret instead, SYNTHSECRET+gen<n>/Qx=,
+# so a test knows each generated value. it uses the characters of real base64 output, including '+', '/' and '='.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+cat > /dev/null
+printf 'SYNTHSECRET+gen%s/Qx=' "$(fake_next gen)"

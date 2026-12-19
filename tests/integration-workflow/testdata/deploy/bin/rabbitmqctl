@@ -1,0 +1,10 @@
+#!/usr/bin/env bash
+# stands in for rabbitmqctl in the deployment script tests
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "rabbitmqctl $*"
+printf 'Timeout: 60.0 seconds ...\nevents\t0\n'
+mapfile -t secrets <<< "$(fake_service_secrets)"
+fake_leak "${secrets[@]}"
+fake_command_line

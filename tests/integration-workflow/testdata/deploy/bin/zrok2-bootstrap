@@ -1,0 +1,79 @@
+#!/usr/bin/env bash
+# stands in for zrok2-bootstrap.bash in the deployment script tests. like the real one, it receives the admin token
+# and Ziti password, uses the database password and InfluxDB token and password it is given or generates its own,
+# sets up the database and InfluxDB before it writes the controller configuration to $FAKE_ETC, in the form the
+# real one does, and then the frontend's. its services are given every one of those credentials, and it prints them.
+# FAKE_FAIL 'bootstrap-before-config' fails it before it writes the configuration, 'bootstrap-partial-config' after
+# writing part of it, and 'bootstrap' after writing all of it.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+# like the real one, it manages Ziti with the root login's saved session
+if ! grep -q 'SYNTHSECRET-session' "${XDG_CONFIG_HOME:-${HOME}/.config}/ziti/ziti-cli.json" 2>/dev/null; then
+    echo "[ERROR] not logged in to the Ziti controller" >&2
+    exit 1
+fi
+fake_consume bootstrap:admin-token "${ZROK2_ADMIN_TOKEN:-}"
+fake_consume bootstrap:ziti-password "${ZITI_ADMIN_PASSWORD:-}"
+db="${ZROK2_DB_PASSWORD:-SYNTHSECRET+db$(fake_next db)/pw=}"
+influx_token="${ZROK2_INFLUX_TOKEN:-SYNTHSECRET+influxtoken/Q=}"
+influx_password="${ZROK2_INFLUX_PASSWORD:-SYNTHSECRET+influxpw/Q=}"
+fake_consume bootstrap:db-password "${db}"
+fake_consume bootstrap:influx-token "${influx_token}"
+fake_consume bootstrap:influx-password "${influx_password}"
+
+echo "[INFO] Step 2: Database (postgres)"
+fake_service_log "${db}"
+fake_leak "${db}"
+fake_command_line
+echo "[INFO] Step 3: InfluxDB"
+fake_service_log "${influx_token}" "${influx_password}"
+fake_leak "${influx_token}" "${influx_password}"
+if fake_fails bootstrap-before-config; then
+    echo "[ERROR] influx setup failed" >&2
+    exit 1
+fi
+
+echo "[INFO] Step 4: Controller configuration"
+mkdir -p "${FAKE_ETC}"
+config="$(cat <<CTRL
+v: 4
+
+admin:
+  secrets:
+    - ${ZROK2_ADMIN_TOKEN}
+
+metrics:
+  influx:
+    url: "http://127.0.0.1:8086"
+    bucket: zrok
+    org: zrok
+    token: "${influx_token}"
+        # Influx admin password used during 'influx setup': "${influx_password}"
+
+store:
+  path: "host=127.0.0.1 user=zrok2 password=${db} dbname=zrok2"
+  type: "postgres"
+  enable_locking: true
+
+ziti:
+  api_endpoint: "${ZITI_API_ENDPOINT:-}"
+  username: ${ZITI_ADMIN_USER:-admin}
+  password: "${ZITI_ADMIN_PASSWORD:-}"
+CTRL
+)"
+if fake_fails bootstrap-partial-config; then
+    # the write stopped part way: the admin secret and the InfluxDB token are there, the rest is not
+    printf '%s\n' "${config%%        # Influx admin password*}" > "${FAKE_ETC}/ctrl.yml"
+    echo "[ERROR] writing the controller configuration failed" >&2
+    exit 1
+fi
+printf '%s\n' "${config}" > "${FAKE_ETC}/ctrl.yml"
+printf 'v: 1\nbind_address: 0.0.0.0:8080\n' > "${FAKE_ETC}/frontend.yml"
+fake_service_log "${ZROK2_ADMIN_TOKEN:-}" "${ZITI_ADMIN_PASSWORD:-}"
+fake_leak "${ZROK2_ADMIN_TOKEN:-}" "${ZITI_ADMIN_PASSWORD:-}"
+if fake_fails bootstrap; then
+    echo "[ERROR] zrok2 admin bootstrap failed" >&2
+    exit 1
+fi
+echo "[INFO] === Bootstrap Complete ==="
