@@ -13,6 +13,7 @@ on:  # yamllint disable-line rule:truthy
       - 'nfpm/**'
       - '.goreleaser-linux-amd64.yml'
       - '.github/workflows/integration-tests.yml'
+      - 'tests/integration-workflow/**'
   push:
     branches: [main]
     paths:
@@ -22,6 +23,7 @@ on:  # yamllint disable-line rule:truthy
       - 'website/build/zrok2-instance/**'
       - 'nfpm/**'
       - '.goreleaser-linux-amd64.yml'
+      - 'tests/integration-workflow/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -82,18 +84,50 @@ jobs:
           bash docker/compose/zrok2-instance/dangerous.docker.test.bash "${ARGS[@]}"
         timeout-minutes: 13
 
+      # the required runs below fail on missing configuration, zero tests, any skip and any failure. the admin token is
+      # read from the instance's .env and exported alone. on a runner it is registered for masking before anything
+      # uses it, so the runner's output hides it; the step summary carries only identifiers, outcomes and counts.
       - name: Run Python SDK integration tests
-        run: |
-          source docker/compose/zrok2-instance/.env
-          sdk/python/.venv/bin/pytest sdk/python/tests/integration/ -v --tb=short
+        shell: bash
         env:
           ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          RESULTS: ${{ runner.temp }}/python-integration.xml
+        run: |
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
+          if [[ -z "${ZROK2_API_ENDPOINT}" || -z "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::error::ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set for the required integration run"
+            exit 1
+          fi
+          status=0
+          sdk/python/.venv/bin/pytest sdk/python/tests/integration/ -v --tb=short -p no:cacheprovider \
+            --junitxml="${RESULTS}" || status=$?
+          python3 tests/integration-workflow/check-results.py --format junit --exit-status "${status}" \
+            --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
 
       - name: Run Python SDK example tests
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
         run: |
-          source docker/compose/zrok2-instance/.env
-          ZROK2_API_ENDPOINT=http://localhost:18080 \
-          ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" \
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
           bash sdk/python/examples/test-examples.bash
 
       - name: Dump container logs on failure
@@ -168,12 +202,35 @@ jobs:
             --keep \
             --ziti-version "${{ steps.ziti-version.outputs.ZITI_TEST_VERSION }}"
 
+      # the admin token is the first entry under admin.secrets in the controller configuration the bootstrap wrote
       - name: Run Go SDK integration tests
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_CTRL_CONFIG: /etc/zrok2/ctrl.yml
+          RESULTS: ${{ runner.temp }}/go-integration.json
         run: |
-          ADMIN_TOKEN=$(sudo grep -A1 'secrets:' /etc/zrok2/ctrl.yml | tail -1 | tr -d ' -')
-          ZROK2_API_ENDPOINT=http://localhost:18080 \
-          ZROK2_ADMIN_TOKEN="${ADMIN_TOKEN}" \
-          go test ./sdk/golang/sdk/... -run Integration -v -count=1
+          ZROK2_ADMIN_TOKEN="$(sudo awk '
+            /^[^[:space:]#]/ { admin = ($0 ~ /^admin:[[:space:]]*$/); secrets = 0; next }
+            admin && /^[[:space:]]+secrets:[[:space:]]*$/ { secrets = 1; next }
+            secrets && /^[[:space:]]+-[[:space:]]*[^[:space:]]/ { sub(/^[[:space:]]+-[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }
+            secrets && /^[[:space:]]+[^[:space:]-]/ { secrets = 0 }
+          ' "${ZROK2_CTRL_CONFIG}")" || {
+            echo "::error::unable to read controller configuration '${ZROK2_CTRL_CONFIG}'"
+            exit 1
+          }
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
+          if [[ -z "${ZROK2_API_ENDPOINT}" || -z "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::error::ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set for the required integration run"
+            exit 1
+          fi
+          status=0
+          go test ./sdk/golang/sdk/... -run Integration -count=1 -json > "${RESULTS}" || status=$?
+          python3 tests/integration-workflow/check-results.py --format gotest --exit-status "${status}" \
+            --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
 
       - name: Tear down Linux instance
         if: always()

@@ -1,0 +1,77 @@
+#!/usr/bin/env bash
+# stands in for the venv's pytest in the workflow regression tests. like the real integration conftest, it skips
+# every test when the endpoint or admin token is missing; otherwise FAKE_PYTEST selects the outcome. it records what
+# it was given in $FAKE_STATE, with the token as a digest. its reports carry the aggregate counts pytest writes, and
+# its console output repeats failure messages as pytest -v --tb=short does, unless FAKE_PYTEST_QUIET is set.
+set -o errexit -o nounset -o pipefail
+report=""
+for arg in "$@"; do
+    case "${arg}" in --junitxml=*) report="${arg#--junitxml=}" ;; esac
+done
+{
+    echo "token_sha256=$(printf '%s' "${ZROK2_ADMIN_TOKEN:-}" | sha256sum | cut -d' ' -f1)"
+    echo "ziti_pwd=${ZITI_PWD:+set}"
+    echo "endpoint=${ZROK2_API_ENDPOINT:-}"
+    echo "args=$*"
+} > "${FAKE_STATE}/pytest.env"
+
+mode="${FAKE_PYTEST:-pass}"
+if [[ -z "${ZROK2_API_ENDPOINT:-}" || -z "${ZROK2_ADMIN_TOKEN:-}" ]]; then
+    mode=skip-all
+fi
+
+token="${ZROK2_ADMIN_TOKEN:-}"
+case_xml() {
+    local name="$1" outcome="$2"
+    printf '<testcase classname="tests.integration.test_fake.TestFake" name="%s" time="0.01">' "${name}"
+    case "${outcome}" in
+        skipped) printf '<skipped type="pytest.skip" message="ZROK2_ADMIN_TOKEN not set — skipping integration tests"/>' ;;
+        failed)  printf '<failure message="AssertionError: share token missing">assert False</failure>' ;;
+        error)   printf '<error message="failed on setup with &quot;RuntimeError: create account&quot;">trace</error>' ;;
+        secret)  printf '<failure message="RuntimeError: create account with admin token %s: 401">token %s</failure>' "${token}" "${token}"
+                 printf '<system-out>admin token %s</system-out>' "${token}" ;;
+    esac
+    printf '</testcase>\n'
+}
+
+status=0
+cases=""
+declared=""
+case "${mode}" in
+    pass)       cases="a:passed b:passed c:passed" ;;
+    skip-all)   cases="a:skipped b:skipped c:skipped" ;;
+    skip-one)   cases="a:passed b:skipped c:passed" ;;
+    fail)       cases="a:passed b:failed c:passed"; status=1 ;;
+    error)      cases="a:passed b:error c:passed"; status=1 ;;
+    none)       status=5 ;;
+    none-ok)    ;;
+    bad-exit)   cases="a:passed b:passed c:passed"; status=3 ;;
+    fail-secret) cases="a:passed b:secret c:passed"; status=1 ;;
+    name-secret) cases="a:passed b[${token}]:passed c:passed" ;;
+    aggregate-mismatch) cases="a:passed"; declared='tests="2" skipped="1" failures="0" errors="0"' ;;
+    no-report)  exit 0 ;;
+    *)          echo "fake pytest: unknown mode '${mode}'" >&2; exit 64 ;;
+esac
+if [[ -n "${report}" ]]; then
+    {
+        if [[ -z "${declared}" ]]; then
+            n=0; s=0; f=0; e=0
+            for c in ${cases}; do
+                n=$((n + 1))
+                case "${c#*:}" in skipped) s=$((s + 1)) ;; failed|secret) f=$((f + 1)) ;; error) e=$((e + 1)) ;; esac
+            done
+            declared="tests=\"${n}\" skipped=\"${s}\" failures=\"${f}\" errors=\"${e}\""
+        fi
+        echo "<?xml version=\"1.0\" encoding=\"utf-8\"?><testsuites><testsuite name=\"pytest\" ${declared} time=\"0.03\">"
+        for c in ${cases}; do case_xml "test_${c%%:*}" "${c#*:}"; done
+        echo '</testsuite></testsuites>'
+    } > "${report}"
+fi
+for c in ${cases}; do
+    echo "test_${c%%:*} ${c#*:}"
+    if [[ "${c#*:}" == secret && -z "${FAKE_PYTEST_QUIET:-}" ]]; then
+        echo "E   RuntimeError: create account with admin token ${token}: 401"
+    fi
+done
+echo "fake pytest: ${mode}"
+exit "${status}"

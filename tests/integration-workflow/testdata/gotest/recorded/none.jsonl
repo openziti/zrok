@@ -1,0 +1,8 @@
+{"Time":"2026-12-19T13:52:40.399394512-05:00","Action":"start","Package":"example.com/integrationfixture/other"}
+{"Time":"2026-12-19T13:52:40.399661764-05:00","Action":"start","Package":"example.com/integrationfixture/nofiles"}
+{"Time":"2026-12-19T13:52:40.399683097-05:00","Action":"output","Package":"example.com/integrationfixture/nofiles","Output":"?   \texample.com/integrationfixture/nofiles\t[no test files]\n"}
+{"Time":"2026-12-19T13:52:40.399715862-05:00","Action":"skip","Package":"example.com/integrationfixture/nofiles","Elapsed":0}
+{"Time":"2026-12-19T13:52:40.401600182-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-19T13:52:40.401651344-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:40.402522475-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"ok  \texample.com/integrationfixture/other\t0.003s [no tests to run]\n"}
+{"Time":"2026-12-19T13:52:40.4025525-05:00","Action":"pass","Package":"example.com/integrationfixture/other","Elapsed":0.003}

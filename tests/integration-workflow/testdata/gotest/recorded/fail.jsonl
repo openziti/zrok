@@ -1,0 +1,29 @@
+{"Time":"2026-12-19T13:52:37.379332793-05:00","Action":"start","Package":"example.com/integrationfixture/nofiles"}
+{"Time":"2026-12-19T13:52:37.380012423-05:00","Action":"output","Package":"example.com/integrationfixture/nofiles","Output":"?   \texample.com/integrationfixture/nofiles\t[no test files]\n"}
+{"Time":"2026-12-19T13:52:37.38004815-05:00","Action":"skip","Package":"example.com/integrationfixture/nofiles","Elapsed":0.001}
+{"Time":"2026-12-19T13:52:37.529723369-05:00","Action":"start","Package":"example.com/integrationfixture/other"}
+{"Time":"2026-12-19T13:52:37.529880418-05:00","Action":"start","Package":"example.com/integrationfixture/sdk"}
+{"Time":"2026-12-19T13:52:37.531813272-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-19T13:52:37.531864905-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531883301-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable"}
+{"Time":"2026-12-19T13:52:37.531900163-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"=== RUN   TestIntegrationEnableDisable\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531909651-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"--- PASS: TestIntegrationEnableDisable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.5319148-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.531919771-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle"}
+{"Time":"2026-12-19T13:52:37.531922725-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"=== RUN   TestIntegrationShareLifecycle\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531933712-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"    sdk_test.go:30: create share with admin token 'SYNTHETIC+admin/token=Qx7wz9': 401 unauthorized\n","OutputType":"error"}
+{"Time":"2026-12-19T13:52:37.531942253-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"--- FAIL: TestIntegrationShareLifecycle (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531945937-05:00","Action":"fail","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.53195108-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle"}
+{"Time":"2026-12-19T13:52:37.53195415-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"=== RUN   TestIntegrationAccessLifecycle\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531958705-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"--- PASS: TestIntegrationAccessLifecycle (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531962153-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.531968214-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview"}
+{"Time":"2026-12-19T13:52:37.531971235-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"=== RUN   TestIntegrationOverview\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531975786-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"--- PASS: TestIntegrationOverview (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.531998409-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.532007804-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"FAIL\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.532280883-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"ok  \texample.com/integrationfixture/other\t0.002s [no tests to run]\n"}
+{"Time":"2026-12-19T13:52:37.532324906-05:00","Action":"pass","Package":"example.com/integrationfixture/other","Elapsed":0.003}
+{"Time":"2026-12-19T13:52:37.533312816-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"FAIL\texample.com/integrationfixture/sdk\t0.003s\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.53334649-05:00","Action":"fail","Package":"example.com/integrationfixture/sdk","Elapsed":0.003}

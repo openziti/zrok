@@ -1,0 +1,30 @@
+{"Time":"2026-12-19T13:52:37.591037001-05:00","Action":"start","Package":"example.com/integrationfixture/nofiles"}
+{"Time":"2026-12-19T13:52:37.59117943-05:00","Action":"output","Package":"example.com/integrationfixture/nofiles","Output":"?   \texample.com/integrationfixture/nofiles\t[no test files]\n"}
+{"Time":"2026-12-19T13:52:37.59120141-05:00","Action":"skip","Package":"example.com/integrationfixture/nofiles","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.754875309-05:00","Action":"start","Package":"example.com/integrationfixture/other"}
+{"Time":"2026-12-19T13:52:37.756987305-05:00","Action":"start","Package":"example.com/integrationfixture/sdk"}
+{"Time":"2026-12-19T13:52:37.757451811-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-19T13:52:37.757544619-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.757822054-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"ok  \texample.com/integrationfixture/other\t0.003s [no tests to run]\n"}
+{"Time":"2026-12-19T13:52:37.757849173-05:00","Action":"pass","Package":"example.com/integrationfixture/other","Elapsed":0.003}
+{"Time":"2026-12-19T13:52:37.758939105-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable"}
+{"Time":"2026-12-19T13:52:37.758970201-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"=== RUN   TestIntegrationEnableDisable\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.758986662-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"--- FAIL: TestIntegrationEnableDisable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.761143407-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"panic: enable environment: unexpected nil [recovered, repanicked]\n"}
+{"Time":"2026-12-19T13:52:37.761164486-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\n"}
+{"Time":"2026-12-19T13:52:37.761169692-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"goroutine 7 [running]:\n"}
+{"Time":"2026-12-19T13:52:37.761173229-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"testing.tRunner.func1.2({0x6b39d0, 0x564730})\n"}
+{"Time":"2026-12-19T13:52:37.761185719-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\ttesting/testing.go:2125 +0x232\n"}
+{"Time":"2026-12-19T13:52:37.761189281-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"testing.tRunner.func1()\n"}
+{"Time":"2026-12-19T13:52:37.761195344-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\ttesting/testing.go:2128 +0x329\n"}
+{"Time":"2026-12-19T13:52:37.761198391-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"panic({0x6b39d0?, 0x564730?})\n"}
+{"Time":"2026-12-19T13:52:37.761201721-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\truntime/panic.go:859 +0x125\n"}
+{"Time":"2026-12-19T13:52:37.761205367-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"example.com/integrationfixture/sdk.TestIntegrationEnableDisable(0x3edb2aee4248?)\n"}
+{"Time":"2026-12-19T13:52:37.761208667-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\texample.com/integrationfixture/sdk/sdk_test.go:22 +0x70\n"}
+{"Time":"2026-12-19T13:52:37.761219424-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"testing.tRunner(0x3edb2aee4248, 0x6d42f8)\n"}
+{"Time":"2026-12-19T13:52:37.761222884-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\ttesting/testing.go:2195 +0xea\n"}
+{"Time":"2026-12-19T13:52:37.761225668-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"created by testing.(*T).Run in goroutine 1\n"}
+{"Time":"2026-12-19T13:52:37.761228419-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"\ttesting/testing.go:2260 +0x4d4\n"}
+{"Time":"2026-12-19T13:52:37.761526314-05:00","Action":"fail","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.761548796-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"FAIL\texample.com/integrationfixture/sdk\t0.004s\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.761565888-05:00","Action":"fail","Package":"example.com/integrationfixture/sdk","Elapsed":0.005}
