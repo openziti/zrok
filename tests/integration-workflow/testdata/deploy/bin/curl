@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 # stands in for curl in the deployment script tests; it connects to nothing. the named share is reachable once the
-# share has started and said so, as through the real frontend; FAKE_FAIL 'named-share' makes it unreachable.
+# share has started and said so, as through the real frontend; FAKE_FAIL 'named-share' makes it unreachable. the
+# controller reports the version of the binary it runs (fake_controller_version).
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
@@ -13,7 +14,7 @@ case "${url}" in
     https://get.openziti.io/install.bash)
         echo "# fake install.bash" ;;
     */api/v2/versions|*/api/v1/version)
-        echo '{"controllerVersion":"v2.0.0-fake"}' ;;
+        printf '{"controllerVersion":"%s"}\n' "$(fake_controller_version)" ;;
     http://127.0.0.1:*/|http://citest-*)
         for (( i = 0; i < 100; i++ )); do
             [[ -f "${FAKE_STATE}/share-ready" ]] && break

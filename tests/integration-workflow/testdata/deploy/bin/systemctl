@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # stands in for systemctl in the deployment script tests. FAKE_FAIL 'start-<unit>' fails a start and
-# 'inactive-<unit>' keeps a unit inactive; status prints the services' credentials, as a careless unit's log lines
-# in it might.
+# 'inactive-<unit>' keeps a unit inactive, and 'no-pid-<unit>' leaves it without a main process; status prints the
+# services' credentials, as a careless unit's log lines in it might. 'show --property MainPID --value <unit>' prints
+# the main process of a zrok2 service (fake_main_pid).
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
@@ -11,7 +12,7 @@ args=()
 for a in "$@"; do
     case "${a}" in
         --quiet) quiet=1 ;;
-        --no-pager) ;;
+        --no-pager|--value|--property) ;;
         *) args+=("${a}") ;;
     esac
 done
@@ -27,6 +28,10 @@ case "${args[0]:-}" in
         fi
         exit 0 ;;
     show)
+        if [[ " ${args[*]} " == *" MainPID "* ]]; then
+            fake_main_pid "${args[-1]}"
+            exit 0
+        fi
         printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1\n'
         exit 0 ;;
     status)

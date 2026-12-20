@@ -1,28 +1,38 @@
 #!/usr/bin/env bash
 
 # Test the documented Docker Compose self-hosting deployment of zrok2.
-# Builds zrok2 from source, starts the full stack, runs Python SDK
-# integration tests against the live API, then tears down.
+# Builds one zrok2 image from the source checkout's commit, starts the full
+# stack on it, runs the canary and checks the metrics pipeline; the workflow
+# then runs the Python SDK tests against the kept stack and tears it down.
 #
 # Usage:
 #   dangerous.docker.test.bash [OPTIONS]
 #
 # Options:
-#   --source-dir <dir>       zrok source tree root (default: auto-detected)
-#   --ziti-repo <repo>       Ziti image repo prefix (default: docker.io/openziti)
-#   --ziti-tag <tag>         Ziti controller+router image tag (default: latest)
-#   --keep                   keep the stack running on exit (for inspection)
-#   --only-clean             tear down a kept instance and exit
-#   --diagnostics            print the stack's status, redacted, and exit
-#
-# Environment variables:
-#   COMPOSE_FILE  Override compose file list (default: compose.yml:compose.build.yml)
+#   --source-dir <dir>         zrok source tree root (default: auto-detected)
+#   --expected-revision <sha>  fail unless the source tree's commit is this one
+#   --ziti-repo <repo>         Ziti image repo prefix (default: docker.io/openziti)
+#   --ziti-tag <tag>           Ziti controller+router image tag (default: latest)
+#   --keep                     keep the stack running on exit (for inspection)
+#   --only-clean               tear down a kept instance and exit
+#   --diagnostics              print the stack's status, redacted, and exit
 #
 # Examples:
 #   bash dangerous.docker.test.bash
 #   bash dangerous.docker.test.bash --ziti-repo docker.io/openziti --ziti-tag 1.6.14 --keep
 #   bash dangerous.docker.test.bash --ziti-repo docker.io/kbingham --ziti-tag latest --keep
 #   bash dangerous.docker.test.bash --only-clean
+#
+# Provenance: the candidate is the source tree's commit, which must be the expected revision when one is given, with
+# no uncommitted change to a tracked file. The image is built once, from that commit's files alone (git
+# archive), so the instance's .env and other local files never reach the build; it reports the version
+# 'v0.0.0 [<short commit>]' and carries the commit in its org.opencontainers.image.revision label. Every zrok2
+# service, the one-shot zrok2-init and the canary included, runs that image through compose.candidate.yml, which
+# never pulls one, so a missing candidate fails the run instead of a published openziti/zrok2 image taking its place.
+# The script then checks the controller's reported version, the image every zrok2 container ran and its state (the
+# services running, zrok2-init and the canary exited with status 0), records the image IDs and registry digests of
+# the others, and fails on any mismatch or missing evidence. The evidence goes to the log and, on a runner, the step
+# summary. Without --expected-revision the candidate is the checkout's HEAD, and the result says so.
 #
 # Credentials: the script generates the stack's secrets and prints none of them. Its own messages pass through
 # redact, which hides each registered credential, Ziti session tokens and JWTs; the output of every command it runs
@@ -44,12 +54,13 @@ for _arg in "$@"; do
             cat <<'EOF'
 Usage: dangerous.docker.test.bash [OPTIONS]
 
-  --source-dir <dir>       zrok source tree root (default: auto-detected)
-  --ziti-repo <repo>       Ziti image repo prefix (default: docker.io/openziti)
-  --ziti-tag <tag>         Ziti controller+router image tag (default: latest)
-  --keep                   keep the stack running on exit (for inspection)
-  --only-clean             tear down a kept instance (volumes included) and exit
-  --diagnostics            print the stack's status, redacted, and exit
+  --source-dir <dir>         zrok source tree root (default: auto-detected)
+  --expected-revision <sha>  fail unless the source tree's commit is this one
+  --ziti-repo <repo>         Ziti image repo prefix (default: docker.io/openziti)
+  --ziti-tag <tag>           Ziti controller+router image tag (default: latest)
+  --keep                     keep the stack running on exit (for inspection)
+  --only-clean               tear down a kept instance (volumes included) and exit
+  --diagnostics              print the stack's status, redacted, and exit
 
 State from a prior run is always destroyed at the start via 'docker compose
 down -v'. Use --keep to leave the stack running for post-mortem inspection.
@@ -192,6 +203,81 @@ log_section() { redact "$1"; print_lines '\n\033[1;36m=== %s ===\033[0m\n\n' "${
 log_info()    { redact "$1"; print_lines '\033[34mINFO:\033[0m %s\n' "${_redacted}" >&2; }
 log_error()   { redact "$1"; print_lines '\033[31mERROR:\033[0m %s\n' "${_redacted}" >&2; }
 log_pass()    { redact "$1"; print_lines '\033[32mPASS:\033[0m %s\n' "${_redacted}" >&2; }
+log_warn()    { redact "$1"; print_lines '\033[33mWARN:\033[0m %s\n' "${_redacted}" >&2; }
+
+# ============================================================
+# Candidate identity
+# ============================================================
+
+# the candidate is the commit the source checkout holds. every zrok2 artifact the run starts must identify itself as
+# built from it, and the evidence is shown in the log and kept in the step summary.
+CANDIDATE_REVISION=""
+CANDIDATE_SHORT=""
+
+# summary_line <text>: adds a line of evidence to the step summary, when there is one, redacted, with every character
+# that is not printable replaced
+summary_line() {
+    [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+    redact "$1"
+    printf '%s\n' "${_redacted//[^[:print:]]/?}" >> "${GITHUB_STEP_SUMMARY}"
+}
+
+# resolve_candidate <source dir> <expected revision, or empty> <untracked>: sets CANDIDATE_REVISION and
+# CANDIDATE_SHORT to the checkout's commit, after checking that it is the expected one, when one is given, and that
+# the checkout holds nothing a build would take in under the commit's name: no change to a tracked file and, when
+# <untracked> is 'normal', no untracked file outside .gitignore. a build that reads the commit alone passes 'no'.
+resolve_candidate() {
+    local _dir="$1" _expected="$2" _untracked="$3" _revision _changes
+    if [[ -n "${_expected}" && ! "${_expected}" =~ ^[0-9a-f]{40}$ ]]; then
+        log_error "the expected revision '${_expected}' is not a full commit hash"
+        return 1
+    fi
+    if ! _revision="$(git -C "${_dir}" rev-parse --verify --quiet 'HEAD^{commit}')" || [[ -z "${_revision}" ]]; then
+        log_error "'${_dir}' is not a git checkout with a commit, so the candidate cannot be identified"
+        return 1
+    fi
+    if [[ -n "${_expected}" && "${_revision}" != "${_expected}" ]]; then
+        log_error "the checkout holds '${_revision}', not the expected revision '${_expected}'"
+        return 1
+    fi
+    if ! _changes="$(git -C "${_dir}" status --porcelain --untracked-files="${_untracked}")"; then
+        log_error "could not read the state of the checkout '${_dir}'"
+        return 1
+    fi
+    if [[ -n "${_changes}" ]]; then
+        log_error "the checkout differs from its commit '${_revision}', which would not identify what is built; commit, stash or remove:"
+        redact_stream <<< "${_changes}" >&2
+        return 1
+    fi
+    CANDIDATE_REVISION="${_revision}"
+    CANDIDATE_SHORT="$(git -C "${_dir}" rev-parse --short "${_revision}")"
+    if [[ -n "${_expected}" ]]; then
+        log_pass "candidate revision '${CANDIDATE_REVISION}', the expected one"
+        summary_line "- candidate revision: \`${CANDIDATE_REVISION}\` (the expected revision)"
+    else
+        PROVENANCE_NOTE="the candidate is the checkout's HEAD '${CANDIDATE_SHORT}', not checked against an expected revision"
+        log_warn "candidate revision '${CANDIDATE_REVISION}': no --expected-revision was given, so it is the checkout's HEAD, not checked against an expected revision"
+        summary_line "- candidate revision: \`${CANDIDATE_REVISION}\` (the checkout's HEAD; no expected revision was given)"
+    fi
+}
+
+# check_identity <what> <reported identity>: whether a build identity, '<version> [<commit>]' as build.String prints
+# it, names the candidate. a developer build, which names no commit, does not.
+check_identity() {
+    local _what="$1" _reported="$2" _commit
+    local _identity='^v[0-9]+[.][0-9]+[.][0-9]+[^[:space:]]* \[([0-9a-f]{7,40})\]$'
+    if [[ ! "${_reported}" =~ ${_identity} ]]; then
+        log_error "${_what} reports '${_reported}', which names no commit: not an identified candidate build"
+        return 1
+    fi
+    _commit="${BASH_REMATCH[1]}"
+    if [[ "${CANDIDATE_REVISION}" != "${_commit}"* ]]; then
+        log_error "${_what} reports '${_reported}', built from '${_commit}', not the candidate '${CANDIDATE_SHORT}'"
+        return 1
+    fi
+    log_pass "${_what} reports '${_reported}', the candidate"
+    summary_line "- ${_what}: \`${_reported}\`"
+}
 
 # ============================================================
 # Utilities
@@ -279,8 +365,175 @@ register_env_secrets() {
 # compose_in_project <compose arguments...>: runs docker compose in the instance directory
 compose_in_project() { (cd "${COMPOSE_PROJECT_DIR}" && docker compose "$@"); }
 
-# removes the stack, its volumes included. best-effort, as nothing may be running.
-compose_down() { compose_in_project --profile metrics --profile canary down -v --remove-orphans 2>/dev/null; }
+# removes the stack, its volumes included, and the canary's container. best-effort, as nothing may be running.
+compose_down() {
+    local _status=0
+    compose_in_project --profile metrics --profile canary down -v --remove-orphans 2>/dev/null || _status=$?
+    remove_canary || true
+    return "${_status}"
+}
+
+# remove_canary: removes the canary's container, which 'compose down' may leave as a one-off run's, when it is this
+# instance's: compose's one-off run of the canary service in this project. any other container of that name is left
+# alone. it is removed by ID, the one just inspected.
+remove_canary() {
+    local _record _id _name _project _service _oneoff _rest
+    _record="$(docker inspect --type container --format "${CONTAINER_FORMAT}" "${CANARY_CONTAINER}" 2>/dev/null)" \
+        || return 0
+    IFS='|' read -r _id _name _project _service _oneoff _rest <<< "${_record}"
+    if [[ "${_project}" != "${COMPOSE_PROJECT}" || "${_service}" != canary || "${_oneoff}" != True ]]; then
+        log_info "leaving the container '${CANARY_CONTAINER}' alone: it is not this instance's canary"
+        return 0
+    fi
+    docker rm -f "${_id}" >/dev/null 2>&1
+}
+
+# ============================================================
+# Candidate image
+# ============================================================
+
+# the image built from the candidate, by name and, once built, by ID. the name is local: nothing is ever pulled by it.
+CANDIDATE_IMAGE_NAME="localhost/zrok2-candidate"
+CANDIDATE_IMAGE=""
+CANDIDATE_IMAGE_ID=""
+
+# the zrok2 services, each of which runs the candidate image. the canary runs once, as a named container, so that the
+# image it ran can still be read when it has exited. the compose project's name is pinned, so that the containers it
+# owns can be told by their labels.
+ZROK2_SERVICES=(zrok2-init zrok2-controller zrok2-frontend zrok2-metrics-bridge canary)
+COMPOSE_PROJECT="zrok2-instance"
+CANARY_CONTAINER="${COMPOSE_PROJECT}-canary-candidate"
+
+# the fields read of a container, and nothing else: ID, name, compose project, service and one-off labels, image
+# reference, image ID, state and exit status
+CONTAINER_FORMAT='{{.Id}}|{{.Name}}|{{index .Config.Labels "com.docker.compose.project"}}|{{index .Config.Labels "com.docker.compose.service"}}|{{index .Config.Labels "com.docker.compose.oneoff"}}|{{.Config.Image}}|{{.Image}}|{{.State.Status}}|{{.State.ExitCode}}'
+
+# the build context: the candidate commit's files, extracted from git, which holds neither the instance's .env nor
+# any other local file. removed on exit.
+_build_context=""
+
+# compose_candidate <compose arguments...>: runs docker compose in the instance directory with compose.candidate.yml
+# merged last, so that every zrok2 service runs the candidate image and never pulls one
+compose_candidate() {
+    (cd "${COMPOSE_PROJECT_DIR}" && \
+        COMPOSE_FILE="${COMPOSE_FILE}:compose.candidate.yml" ZROK2_CANDIDATE_IMAGE="${CANDIDATE_IMAGE}" \
+        docker compose "$@")
+}
+
+# build_candidate: builds the candidate image once, from the candidate commit, and records its ID. it fails unless the
+# image exists afterwards and carries the candidate's revision.
+build_candidate() {
+    local _inspected _revision_label
+    CANDIDATE_IMAGE="${CANDIDATE_IMAGE_NAME}:${CANDIDATE_REVISION}"
+    _build_context="$(mktemp -d)"
+    git -C "${SOURCE_DIR}" archive --format=tar "${CANDIDATE_REVISION}" | tar -x -C "${_build_context}"
+    log_info "building '${CANDIDATE_IMAGE}' from the files of '${CANDIDATE_REVISION}'"
+    redacted docker build \
+        --file "${_build_context}/docker/compose/zrok2-instance/Dockerfile.build" \
+        --build-arg ZROK2_VERSION=v0.0.0 \
+        --build-arg ZROK2_HASH="${CANDIDATE_SHORT}" \
+        --label "org.opencontainers.image.revision=${CANDIDATE_REVISION}" \
+        --tag "${CANDIDATE_IMAGE}" \
+        "${_build_context}"
+    if ! _inspected="$(docker image inspect --format \
+            '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "${CANDIDATE_IMAGE}" 2>/dev/null)"; then
+        log_error "the candidate image '${CANDIDATE_IMAGE}' does not exist after its build"
+        return 1
+    fi
+    IFS='|' read -r CANDIDATE_IMAGE_ID _revision_label <<< "${_inspected}"
+    if [[ ! "${CANDIDATE_IMAGE_ID}" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+        log_error "the candidate image '${CANDIDATE_IMAGE}' has no image ID"
+        return 1
+    fi
+    if [[ "${_revision_label}" != "${CANDIDATE_REVISION}" ]]; then
+        log_error "the candidate image '${CANDIDATE_IMAGE_ID}' carries the revision '${_revision_label}', not the candidate"
+        return 1
+    fi
+    log_pass "candidate image '${CANDIDATE_IMAGE_ID}', built from '${CANDIDATE_REVISION}'"
+    summary_line "- candidate image: \`${CANDIDATE_IMAGE}\` \`${CANDIDATE_IMAGE_ID}\`"
+}
+
+# removes the candidate's build context
+remove_build_context() {
+    [[ -n "${_build_context}" ]] || return 0
+    rm -rf -- "${_build_context}"
+}
+
+# verify_provenance: shows which image each container of the stack ran, and the canary's, and fails unless every
+# zrok2 service ran the candidate image, in the state it should be in (the services running, zrok2-init and the
+# canary exited with status 0), and no other container ran a zrok2 image. for the other containers it records the
+# image's ID and its registry digests, which a locally built image does not have. only the fields of CONTAINER_FORMAT
+# and the digests are read; nothing else of a container or image is shown.
+verify_provenance() {
+    local _ids _id _record _cid _name _project _service _oneoff _ref _image _state _exit _shown_state _digests
+    local _seen=" " _shown=" " _failed=0 _svc
+    local -a _containers
+    if ! _ids="$(compose_in_project --profile metrics --profile canary ps -a -q 2>/dev/null)"; then
+        log_error "could not list the stack's containers"
+        return 1
+    fi
+    mapfile -t _containers <<< "${_ids}"
+    _containers+=("${CANARY_CONTAINER}")
+    summary_line ""
+    summary_line "| container | service | state | image | image ID | registry digests |"
+    summary_line "| --- | --- | --- | --- | --- | --- |"
+    for _id in "${_containers[@]}"; do
+        [[ -n "${_id}" ]] || continue
+        if ! _record="$(docker inspect --type container --format "${CONTAINER_FORMAT}" "${_id}" 2>/dev/null)"; then
+            log_error "could not read which image the container '${_id}' ran"
+            _failed=1
+            continue
+        fi
+        IFS='|' read -r _cid _name _project _service _oneoff _ref _image _state _exit <<< "${_record}"
+        _name="${_name#/}"
+        [[ "${_shown}" != *" ${_cid} "* ]] || continue
+        _shown+="${_cid} "
+        _shown_state="${_state}"
+        [[ "${_state}" != exited ]] || _shown_state="exited (${_exit})"
+        _digests=""
+        if [[ " ${ZROK2_SERVICES[*]} " == *" ${_service} "* ]]; then
+            _seen+="${_service} "
+            if [[ "${_image}" == "${CANDIDATE_IMAGE_ID}" ]]; then
+                log_info "'${_name}' (${_service}, ${_shown_state}) ran the candidate image '${_image}'"
+            else
+                log_error "'${_name}' (${_service}, ${_shown_state}) ran the image '${_image}' ('${_ref}'), not the candidate '${CANDIDATE_IMAGE_ID}'"
+                _failed=1
+            fi
+            case "${_service}" in
+                zrok2-init|canary)
+                    if [[ "${_state}" != exited || "${_exit}" != 0 ]]; then
+                        log_error "'${_name}' (${_service}) is '${_shown_state}', not exited with status 0"
+                        _failed=1
+                    fi ;;
+                *)
+                    if [[ "${_state}" != running ]]; then
+                        log_error "'${_name}' (${_service}) is '${_shown_state}', not running"
+                        _failed=1
+                    fi ;;
+            esac
+        else
+            if [[ "${_ref}" == *zrok2* ]]; then
+                log_error "'${_name}' (${_service}, ${_shown_state}) ran a zrok2 image, '${_ref}' ('${_image}'), which is not the candidate"
+                _failed=1
+            fi
+            _digests="$(docker image inspect --format '{{join .RepoDigests " "}}' "${_image}" 2>/dev/null)" || _digests=""
+            log_info "'${_name}' (${_service}, ${_shown_state}) ran '${_ref}', image '${_image}', registry digests '${_digests:-none}'"
+        fi
+        summary_line "| \`${_name}\` | ${_service} | ${_shown_state} | \`${_ref}\` | \`${_image}\` | ${_digests:-none} |"
+    done
+    for _svc in "${ZROK2_SERVICES[@]}"; do
+        if [[ "${_seen}" != *" ${_svc} "* ]]; then
+            log_error "no container of '${_svc}' was found, so the image it ran is not shown"
+            _failed=1
+        fi
+    done
+    if (( _failed )); then
+        summary_line ""
+        summary_line "**Provenance not established.**"
+        return 1
+    fi
+    log_pass "every zrok2 container ran the candidate image '${CANDIDATE_IMAGE_ID}', in the state it should be in"
+}
 
 # ============================================================
 # Cleanup
@@ -303,15 +556,24 @@ cleanup_on_exit() {
         _exit_code="${_real_exit}"
         _fail_summary="exited with status ${_real_exit} (may be nounset or syntax error)"
     fi
-    if (( KEEP )); then
+    if (( ! _setup_started )); then
+        log_info "the run stopped before its setup; any existing stack was left as it was"
+    elif (( KEEP )); then
         log_info "keeping stack (--keep); run with --only-clean to tear down"
     else
         teardown
     fi
+    if ! remove_build_context; then
+        log_error "could not remove the candidate's build context '${_build_context}'"
+        if (( _exit_code == 0 )); then
+            _exit_code=1
+            _fail_summary="could not remove the candidate's build context"
+        fi
+    fi
 
     echo >&2
     if (( _exit_code == 0 )); then
-        log_pass "dangerous.docker.test: PASSED"
+        log_pass "dangerous.docker.test: PASSED${PROVENANCE_NOTE:+ (${PROVENANCE_NOTE})}"
     else
         log_error "dangerous.docker.test: FAILED (exit ${_exit_code})"
         if [[ -n "${_fail_summary}" ]]; then
@@ -323,6 +585,11 @@ trap 'cleanup_on_exit; exit $_exit_code' EXIT
 
 _exit_code=0
 _fail_summary=""
+# set once the run enters its pre-test cleanup, after the candidate is identified and the warning has passed. before
+# that, an exit, failed or interrupted, leaves any existing stack as it was, --keep or not.
+_setup_started=0
+# set when the run verifies less than the candidate against an expected revision; the result line names it
+PROVENANCE_NOTE=""
 _err_handler() {
     _exit_code=$?
     trap - ERR
@@ -332,7 +599,8 @@ _err_handler() {
     [[ "${_command}" != return* ]] || _command="a function called on this line failed"
     _fail_summary="FAILED at line ${BASH_LINENO[0]}: ${_command} (exit ${_exit_code})"
     log_error "${_fail_summary}"
-    dump_logs >&2
+    # before the setup, the stack is not this run's, so there is nothing of it to diagnose
+    (( ! _setup_started )) || dump_logs >&2
 }
 trap '_err_handler' ERR
 
@@ -345,12 +613,13 @@ usage() {
     cat >&2 <<'EOF'
 Usage: dangerous.docker.test.bash [OPTIONS]
 
-  --source-dir <dir>       zrok source tree root (default: auto-detected)
-  --ziti-repo <repo>       Ziti image repo prefix (default: docker.io/openziti)
-  --ziti-tag <tag>         Ziti controller+router image tag (default: latest)
-  --keep                   keep the stack running on exit (for inspection)
-  --only-clean             tear down a kept instance (volumes included) and exit
-  --diagnostics            print the stack's status, redacted, and exit
+  --source-dir <dir>         zrok source tree root (default: auto-detected)
+  --expected-revision <sha>  fail unless the source tree's commit is this one
+  --ziti-repo <repo>         Ziti image repo prefix (default: docker.io/openziti)
+  --ziti-tag <tag>           Ziti controller+router image tag (default: latest)
+  --keep                     keep the stack running on exit (for inspection)
+  --only-clean               tear down a kept instance (volumes included) and exit
+  --diagnostics              print the stack's status, redacted, and exit
 
 State from a prior run is always destroyed at the start via 'docker compose
 down -v'. Use --keep to leave the stack running for post-mortem inspection.
@@ -360,19 +629,21 @@ EOF
 }
 
 SOURCE_DIR=""
+EXPECTED_REVISION=""
 ZITI_REPO=""
 ZITI_TAG=""
 ONLY_CLEAN=0
 DIAGNOSTICS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --source-dir)  SOURCE_DIR="$2"; shift 2 ;;
-        --ziti-repo)   ZITI_REPO="$2"; shift 2 ;;
-        --ziti-tag)    ZITI_TAG="$2"; shift 2 ;;
-        --keep)        KEEP=1; shift ;;
-        --only-clean)  ONLY_CLEAN=1; shift ;;
-        --diagnostics) DIAGNOSTICS=1; shift ;;
-        *)             usage ;;
+        --source-dir)        SOURCE_DIR="$2"; shift 2 ;;
+        --expected-revision) EXPECTED_REVISION="$2"; shift 2 ;;
+        --ziti-repo)         ZITI_REPO="$2"; shift 2 ;;
+        --ziti-tag)          ZITI_TAG="$2"; shift 2 ;;
+        --keep)              KEEP=1; shift ;;
+        --only-clean)        ONLY_CLEAN=1; shift ;;
+        --diagnostics)       DIAGNOSTICS=1; shift ;;
+        *)                   usage ;;
     esac
 done
 
@@ -381,7 +652,11 @@ if [[ -z "${SOURCE_DIR}" ]]; then
 fi
 [[ -d "${SOURCE_DIR}" ]] || { trap - EXIT ERR; log_error "source dir '${SOURCE_DIR}' not found"; exit 1; }
 
-export COMPOSE_FILE="${COMPOSE_FILE:-compose.yml:compose.build.yml}:compose.canary.yml"
+# the stack's own files; compose_candidate adds compose.candidate.yml where containers are created. compose.build.yml
+# is not used: the candidate image is built once, by build_candidate. the project's name is pinned to the one the
+# canary's ownership is checked against.
+export COMPOSE_FILE="compose.yml:compose.canary.yml"
+export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT}"
 
 if (( ONLY_CLEAN )); then
     trap - EXIT ERR  # teardown is intentional here; don't double-run it on exit
@@ -397,6 +672,15 @@ if (( DIAGNOSTICS )); then
     dump_logs
     exit 0
 fi
+
+# the candidate is identified before anything is changed. a checkout that cannot identify it leaves any kept stack
+# alone. untracked files are not refused: build_candidate reads the commit's files alone.
+if ! resolve_candidate "${SOURCE_DIR}" "${EXPECTED_REVISION}" no; then
+    trap - EXIT ERR
+    log_error "dangerous.docker.test: FAILED (the candidate could not be identified; nothing was changed)"
+    exit 1
+fi
+summary_line ""
 
 # ============================================================
 # Pre-test cleanup: destroy any prior instance
@@ -415,6 +699,7 @@ WARN
     sleep 30
 fi
 
+_setup_started=1
 log_section "Pre-test cleanup"
 # Remove all containers, networks, and named volumes from the compose project.
 # Use --profile metrics to include metrics services, and --remove-orphans to
@@ -479,18 +764,14 @@ log_pass "secrets generated and written to ${ENV_FILE}"
 # Phase 2: Build and start the stack
 # ============================================================
 
-log_section "Phase 2: Build and start Docker Compose stack"
+log_section "Phase 2: Build the candidate and start Docker Compose stack"
 
-log_info "building zrok2 and starting the stack (waiting up to 300s for health)..."
+build_candidate
 
-compose_up() {
-    (cd "${SOURCE_DIR}" && \
-        COMPOSE_FILE="${COMPOSE_PROJECT_DIR}/${COMPOSE_FILE}" \
-        docker compose -f "${COMPOSE_PROJECT_DIR}/compose.yml" \
-                       -f "${COMPOSE_PROJECT_DIR}/compose.build.yml" \
-                       --profile metrics \
-        up -d --build --wait --wait-timeout 300)
-}
+log_info "starting the stack on the candidate image (waiting up to 300s for health)..."
+
+# no --build, and compose.candidate.yml forbids pulling: a zrok2 service without the candidate image fails here
+compose_up() { compose_candidate --profile metrics up -d --wait --wait-timeout 300; }
 redacted compose_up
 
 log_pass "stack is up and healthy"
@@ -585,8 +866,8 @@ retry 10 3 curl -sf -H "${ZROK2_ACCEPT}" \
 
 _version=$(curl -sf -H "${ZROK2_ACCEPT}" \
     "${ZROK2_API_ENDPOINT}/api/v2/versions" | \
-    grep -oP '"controllerVersion"\s*:\s*"\K[^"]+' || echo "?")
-log_pass "API responded: controllerVersion=${_version}"
+    grep -oP '"controllerVersion"\s*:\s*"\K[^"]+' || true)
+check_identity "the running controller" "${_version}"
 
 log_pass "stack verified — ZROK2_API_ENDPOINT=${ZROK2_API_ENDPOINT}; the admin token is in ${ENV_FILE}"
 
@@ -603,10 +884,20 @@ log_section "Phase 4: Canary public-proxy looper"
 # never prints the account token it creates. Given ZROK2_CANARY_HANDOVER, it
 # hands the token over as a mask command, which redacted --registering
 # registers in place of showing it, here or on a runner. Everything else it
-# prints is redacted and prefixed.
-run_canary() { ZROK2_CANARY_HANDOVER=1 compose_in_project run --rm canary; }
+# prints is redacted and prefixed. It runs as a named container, not --rm, so
+# that the image it ran can be read once it has exited; the tear down removes
+# it.
+run_canary() { ZROK2_CANARY_HANDOVER=1 compose_candidate run --name "${CANARY_CONTAINER}" canary; }
 redacted --registering run_canary
 log_pass "canary public-proxy looper passed"
+
+# ============================================================
+# Phase 4a: Verify the candidate's provenance
+# ============================================================
+
+log_section "Phase 4a: Verify the candidate's provenance"
+
+verify_provenance
 
 # ============================================================
 # Phase 5: Verify metrics pipeline (InfluxDB has data from canary)

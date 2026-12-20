@@ -35,10 +35,12 @@ func generated(n int) string { return fmt.Sprintf("SYNTHSECRET+gen%d/Qx=", n) }
 func accountToken(n int) string { return fmt.Sprintf("SYNTHSECRETacct%d", n) }
 
 // deployRepo is a scratch checkout holding the deployment scripts and what they read: the real Docker Compose
-// instance directory, and the real Linux script with the four host paths it hard-codes pointed at fakes. every
-// command either script runs that would touch the host is a fake from testdata/deploy/bin.
+// instance directory, and the real Linux script with the four host paths it hard-codes pointed at fakes. it is a git
+// repository with one commit, head, which is the candidate the scripts identify. every command either script runs
+// that would touch the host is a fake from testdata/deploy/bin.
 type deployRepo struct {
 	dir, bin, state, etc, pkgs, tmp, summary, home string
+	head, short                                    string // the commit, in full and as git abbreviates it
 	fakes                                          hostFakes
 }
 
@@ -46,9 +48,10 @@ type deployRepo struct {
 // utilities that read and write files and text, none of which acts on the host's packages, services, containers,
 // journals, processes or network. the scripts' PATH holds the fakes and these alone, so that a host command a script
 // comes to run without a fake fails to resolve.
+// git and tar are among them: the scripts read the candidate from the scratch checkout and extract its files.
 var approvedUtilities = []string{"awk", "basename", "bash", "cat", "chmod", "cp", "cut", "date", "dirname", "env",
-	"grep", "head", "jq", "ls", "mkdir", "mktemp", "mv", "python3", "readlink", "rm", "sed", "seq", "sha256sum", "sort",
-	"tail", "tee", "touch", "tr", "uniq", "wc", "xargs"}
+	"find", "git", "grep", "head", "jq", "ls", "mkdir", "mktemp", "mv", "python3", "readlink", "rm", "sed", "seq",
+	"sha256sum", "sort", "tail", "tar", "tee", "touch", "tr", "uniq", "wc", "xargs"}
 
 // the user's own ziti CLI configuration, which no run may read or change
 const userZitiConfig = `{"sentinel":"the user's ziti CLI configuration"}`
@@ -59,7 +62,7 @@ const earlierJournal = "Jan 01 00:16:40 runner fake[1]: earlier instance: creden
 // hostCommands are the commands the deployment scripts run that would act on the host: its packages, services,
 // containers, journals, processes or network. base64 and sleep are among them because the tests depend on their fakes:
 // the real base64 would make generated secrets that no check could recognize.
-var hostCommands = []string{"apt-get", "base64", "curl", "docker", "dpkg", "dpkg-query", "fuser", "goreleaser", "influx",
+var hostCommands = []string{"apt-get", "base64", "curl", "docker", "dpkg", "dpkg-deb", "dpkg-query", "fuser", "goreleaser", "influx",
 	"journalctl", "nc", "node", "npm", "rabbitmqctl", "sleep", "sudo", "systemctl", "ziti", "zrok2"}
 
 // hostFakes describes the fakes a deployment script must reach in place of the host's commands
@@ -243,9 +246,137 @@ func newDeployRepo(t *testing.T) *deployRepo {
 		script = strings.Replace(script, from, to, 1)
 	}
 	writeFile(t, filepath.Join(r.dir, "nfpm", "dangerous.linux.test.bash"), script, 0o755)
-	writeFile(t, filepath.Join(r.pkgs, "zrok2_2.0.0~fake_amd64.deb"), "", 0o644)
 	r.writeCanary(t, filepath.Join(instance, "compose.canary.yml"))
+	r.writeComposeModel(t, instance)
+
+	// what git leaves untracked here, as in the repository: the instance's .env, build products and local tools
+	copyFile(t, filepath.Join(root, ".gitignore"), filepath.Join(r.dir, ".gitignore"))
+	copyFile(t, filepath.Join(root, "ui", ".gitignore"), filepath.Join(r.dir, "ui", ".gitignore"))
+	copyFile(t, filepath.Join(root, "agent", "agentUi", ".gitignore"), filepath.Join(r.dir, "agent", "agentUi", ".gitignore"))
+	r.git(t, "init", "-q")
+	r.commit(t)
+	r.writePackages(t, r.short)
 	return r
+}
+
+// git runs git in the scratch checkout, with the test's home and no system configuration, and returns its output
+func (r *deployRepo) git(t *testing.T, args ...string) string {
+	t.Helper()
+	cmd := exec.Command("git", append([]string{"-c", "user.name=fixture", "-c", "user.email=fixture@zrok.invalid",
+		"-c", "commit.gpgsign=false", "-c", "init.defaultBranch=main"}, args...)...)
+	cmd.Dir = r.dir
+	cmd.Env = []string{"HOME=" + r.home, "PATH=" + os.Getenv("PATH"), "LANG=C.UTF-8", "GIT_CONFIG_NOSYSTEM=1"}
+	out, err := cmd.CombinedOutput()
+	if err != nil {
+		t.Fatalf("git %s: %v\n%s", oneLine(strings.Join(args, " ")), err, inert(string(out)))
+	}
+	return strings.TrimSpace(string(out))
+}
+
+// commit records everything in the scratch checkout that git does not ignore as a new commit, the candidate
+func (r *deployRepo) commit(t *testing.T) {
+	t.Helper()
+	r.git(t, "add", "-A")
+	r.git(t, "commit", "-q", "--allow-empty", "-m", "fixture")
+	r.head = r.git(t, "rev-parse", "HEAD")
+	r.short = r.git(t, "rev-parse", "--short", "HEAD")
+}
+
+// the zrok2 packages a deployment installs
+var zrok2Packages = []string{"zrok2", "zrok2-controller", "zrok2-frontend", "zrok2-metrics-bridge"}
+
+// writePackages replaces the pre-built packages with goreleaser snapshots of the given commit, as the fake goreleaser
+// builds them
+func (r *deployRepo) writePackages(t *testing.T, commit string) {
+	t.Helper()
+	if err := os.RemoveAll(r.pkgs); err != nil {
+		t.Fatal(err)
+	}
+	for _, p := range zrok2Packages {
+		writeFile(t, filepath.Join(r.pkgs, p+"_0.0.0~SNAPSHOT-"+commit+"-1_amd64.deb"), "identity=v0.0.0 ["+commit+"]\n", 0o644)
+	}
+}
+
+type composeModelBuild struct {
+	Context    string `dd:"context"`
+	Dockerfile string `dd:"dockerfile"`
+}
+
+type composeModelService struct {
+	Image      string             `dd:"image"`
+	PullPolicy string             `dd:"pull_policy"`
+	Build      *composeModelBuild `dd:"build"`
+	Profiles   []string           `dd:"profiles"`
+}
+
+type composeModelFile struct {
+	Services map[string]any `dd:"services"`
+}
+
+// loadComposeFile reads a compose file's services, as compose would see them in that file alone
+func loadComposeFile(t *testing.T, path string) map[string]composeModelService {
+	t.Helper()
+	cf, err := dd.NewFromYAML[composeModelFile](path)
+	if err != nil {
+		t.Fatalf("'%s': %s", oneLine(path), oneLine(err.Error()))
+	}
+	services := map[string]composeModelService{}
+	for name, v := range cf.Services {
+		m, ok := v.(map[string]any)
+		if !ok {
+			t.Fatalf("'%s' service '%s' is not a mapping", oneLine(path), name)
+		}
+		svc, err := dd.New[composeModelService](m)
+		if err != nil {
+			t.Fatalf("'%s' service '%s': %s", oneLine(path), name, oneLine(err.Error()))
+		}
+		services[name] = *svc
+	}
+	return services
+}
+
+// writeComposeModel gives the fake docker what each compose file of the instance says of each service: its image,
+// pull policy, build and profiles, one '<file>\t<service>\t<key>\t<value>' line each, which it merges in the order a
+// command names the files
+func (r *deployRepo) writeComposeModel(t *testing.T, instance string) {
+	t.Helper()
+	files, err := filepath.Glob(filepath.Join(instance, "compose*.yml"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var lines []string
+	for _, f := range files {
+		services := loadComposeFile(t, f)
+		names := make([]string, 0, len(services))
+		for name := range services {
+			names = append(names, name)
+		}
+		sort.Strings(names)
+		for _, name := range names {
+			svc := services[name]
+			add := func(key, value string) {
+				if strings.ContainsAny(value, "\t\n") {
+					t.Fatalf("'%s' service '%s' %s is not a value this test models", filepath.Base(f), name, key)
+				}
+				lines = append(lines, strings.Join([]string{filepath.Base(f), name, key, value}, "\t"))
+			}
+			add("present", "1")
+			if svc.Image != "" {
+				add("image", svc.Image)
+			}
+			if svc.PullPolicy != "" {
+				add("pull_policy", svc.PullPolicy)
+			}
+			if svc.Build != nil {
+				add("build_context", svc.Build.Context)
+				add("build_dockerfile", svc.Build.Dockerfile)
+			}
+			if len(svc.Profiles) > 0 {
+				add("profiles", strings.Join(svc.Profiles, ","))
+			}
+		}
+	}
+	writeFile(t, filepath.Join(r.state, "compose-model"), strings.Join(lines, "\n")+"\n", 0o644)
 }
 
 type composeService struct {
@@ -293,6 +424,7 @@ type deployOpts struct {
 	fail   string            // FAKE_FAIL
 	vars   map[string]string // further environment
 	masked []string          // values earlier steps of the job registered
+	sha    string            // github.sha in a job step, the checkout's commit unless given
 }
 
 type deployRun struct {
@@ -489,6 +621,7 @@ func wantRegistered(t *testing.T, res deployRun, values ...string) {
 type deployCase struct {
 	name    string
 	args    []string
+	argsFor func(r *deployRepo) []string // further arguments, which depend on the scratch checkout
 	fail    string
 	vars    map[string]string
 	runner  bool
@@ -507,7 +640,11 @@ func runDeployCases(t *testing.T, script string, cases []deployCase) {
 			if c.before != nil {
 				c.before(t, r)
 			}
-			res := r.run(t, deployOpts{runner: c.runner, fail: c.fail, vars: c.vars}, "bash", append([]string{script}, c.args...)...)
+			args := append([]string{script}, c.args...)
+			if c.argsFor != nil {
+				args = append(args, c.argsFor(r)...)
+			}
+			res := r.run(t, deployOpts{runner: c.runner, fail: c.fail, vars: c.vars}, "bash", args...)
 			if (res.status == 0) != c.pass {
 				t.Fatalf("status %d, want pass=%v", res.status, c.pass)
 			}
@@ -554,9 +691,105 @@ const dockerDown = "docker compose --profile metrics --profile canary down -v --
 func dockerPassed(teardowns int) func(t *testing.T, r *deployRepo, res deployRun) {
 	return func(t *testing.T, r *deployRepo, res deployRun) {
 		dockerDelivered(t, r)
+		dockerProvenance(t, r, res)
 		if n := strings.Count(r.calls(t), dockerDown); n != teardowns {
 			t.Errorf("the stack was torn down %d times, want %d", n, teardowns)
 		}
+		// the canary's container, kept until its image is read, goes with a torn-down stack and stays with a kept one
+		_, err := os.Stat(filepath.Join(r.state, "containers", "zrok2-instance-canary-candidate"))
+		if kept := teardowns < 2; kept != (err == nil) {
+			t.Errorf("the canary's container remains: %t, want %t", err == nil, kept)
+		}
+	}
+}
+
+// the services that run the zrok2 image, the one-shot zrok2-init and the canary among them, and the others
+var (
+	zrok2Services      = []string{"zrok2-init", "zrok2-controller", "zrok2-frontend", "zrok2-metrics-bridge", "canary"}
+	thirdPartyServices = []string{"ziti-controller", "ziti-router-init", "ziti-router", "postgresql", "rabbitmq", "influxdb"}
+)
+
+// fakeState reads a file the fakes keep, empty when there is none
+func (r *deployRepo) fakeState(t *testing.T, name string) string {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(r.state, name))
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+func (r *deployRepo) summaryText(t *testing.T) string {
+	t.Helper()
+	data, err := os.ReadFile(r.summary)
+	if err != nil && !os.IsNotExist(err) {
+		t.Fatal(err)
+	}
+	return string(data)
+}
+
+// builtContexts returns the files of each build context the fake docker saw, in order
+func (r *deployRepo) builtContexts(t *testing.T) [][]string {
+	t.Helper()
+	var contexts [][]string
+	for n := 1; ; n++ {
+		data, err := os.ReadFile(filepath.Join(r.state, fmt.Sprintf("build-context-%d", n)))
+		if os.IsNotExist(err) {
+			return contexts
+		} else if err != nil {
+			t.Fatal(err)
+		}
+		contexts = append(contexts, strings.Fields(string(data)))
+	}
+}
+
+// local files a build must never receive: the instance's .env, which holds its credentials, local build products, one
+// of which would replace the UI the image builds, and a file no .gitignore names, which a docker run accepts because
+// its build reads the commit alone
+var localOnly = []string{"docker/compose/zrok2-instance/.env", "ui/dist/index.html", "agent/agentUi/dist/index.html",
+	"sdk/python/.venv/bin/python", "ui/node_modules/vite/package.json", "local-notes.txt"}
+
+func writeLocalFiles(t *testing.T, r *deployRepo) {
+	t.Helper()
+	for _, f := range localOnly {
+		writeFile(t, filepath.Join(r.dir, f), "local "+secretMarker+"-local-file\n", 0o600)
+	}
+}
+
+// dockerProvenance checks the evidence a passing docker run gives: the candidate built once, from the commit's files
+// alone; the controller reporting the candidate; every zrok2 container, the one-shot ones included, on the candidate
+// image; every other container recorded with its image and digests; nothing zrok2 pulled; all of it in the summary
+func dockerProvenance(t *testing.T, r *deployRepo, res deployRun) {
+	t.Helper()
+	out := res.stdout + res.stderr
+	assertContains(t, out, "candidate revision '"+r.head+"'", "candidate image 'sha256:",
+		"the running controller reports 'v0.0.0 ["+r.short+"]', the candidate",
+		"every zrok2 container ran the candidate image 'sha256:")
+	for _, svc := range zrok2Services {
+		assertContains(t, out, "("+svc+", ")
+	}
+	for _, svc := range thirdPartyServices {
+		assertContains(t, out, "("+svc+", ")
+	}
+	if pulled := r.fakeState(t, "pulled"); strings.Contains(pulled, "zrok2") {
+		t.Errorf("a zrok2 image was pulled:\n%s", inert(pulled))
+	}
+	contexts := r.builtContexts(t)
+	if len(contexts) != 1 {
+		t.Fatalf("%d builds, want the candidate built once", len(contexts))
+	}
+	tracked := strings.Fields(r.git(t, "ls-files"))
+	if !slices.Equal(contexts[0], tracked) {
+		t.Errorf("the build context is not the candidate commit's files:\n%s\nwant:\n%s",
+			inert(strings.Join(contexts[0], "\n")), inert(strings.Join(tracked, "\n")))
+	}
+	summary := r.summaryText(t)
+	assertContains(t, summary, "- candidate revision: `"+r.head+"`", "- candidate image: `localhost/zrok2-candidate:"+r.head+"`",
+		"- the running controller: `v0.0.0 ["+r.short+"]`", "| `zrok2-instance-canary-candidate` | canary | exited (0) |",
+		"| `zrok2-instance-zrok2-init-1` | zrok2-init | exited (0) |", "| postgresql | running | `postgres:16-alpine` | `sha256:",
+		"postgres@sha256:")
+	if strings.Contains(summary, "not established") {
+		t.Errorf("the summary says the provenance was not established")
 	}
 }
 
@@ -600,7 +833,8 @@ func TestDockerDeploymentScript(t *testing.T) {
 	requireTools(t, "bash", "sha256sum", "sed", "grep", "sort")
 	keep := keptDocker("")
 	runDeployCases(t, dockerScript, []deployCase{
-		{name: "run passes", pass: true, wants: []string{"dangerous.docker.test: PASSED", "the admin token is in",
+		{name: "run passes", pass: true, wants: []string{"dangerous.docker.test: PASSED (the candidate is the checkout's HEAD '",
+			"WARN:", "no --expected-revision was given, so it is the checkout's HEAD", "the admin token is in",
 			"    | " + workflowCommand, "    | enabling with account token [redacted]"},
 			check: func(t *testing.T, r *deployRepo, res deployRun) {
 				dockerPassed(2)(t, r, res)
@@ -608,6 +842,12 @@ func TestDockerDeploymentScript(t *testing.T) {
 					t.Errorf("registered masks outside a runner")
 				}
 			}},
+		// local files beside the checkout's own, the instance's .env with credentials among them, reach no build
+		{name: "run passes with local files in the checkout", pass: true, before: writeLocalFiles,
+			argsFor: expectedRevision, rejects: []string{"not checked against an expected revision"}, check: dockerPassed(2)},
+		{name: "run passes with the expected revision on a runner", runner: true, pass: true, argsFor: expectedRevision,
+			wants:   []string{"candidate revision '", "', the expected one"},
+			rejects: []string{"not checked against an expected revision", "WARN:"}, check: dockerPassed(2)},
 		{name: "run passes on a runner", runner: true, pass: true, wants: []string{"    | enabling with account token [redacted]"},
 			check: func(t *testing.T, r *deployRepo, res deployRun) {
 				dockerPassed(2)(t, r, res)
@@ -687,6 +927,132 @@ func TestDockerDeploymentScript(t *testing.T) {
 	})
 }
 
+// expectedRevision passes the checkout's commit as the expected revision, as the workflow passes github.sha
+func expectedRevision(r *deployRepo) []string { return []string{"--expected-revision", r.head} }
+
+// another commit than the checkout's
+const otherRevision = "0123456789abcdef0123456789abcdef01234567"
+
+// a run that fails before it changes anything: no tear down, no build, no package and no service touched
+func nothingChanged(t *testing.T, r *deployRepo, res deployRun) {
+	t.Helper()
+	if calls := r.calls(t); calls != "" {
+		t.Errorf("a run that could not identify its candidate changed the host:\n%s", inert(calls))
+	}
+}
+
+// a run whose provenance failed: it failed, says why, and the summary says so; diagnostics followed
+func provenanceFailed(t *testing.T, r *deployRepo, res deployRun) {
+	t.Helper()
+	assertContains(t, r.summaryText(t), "**Provenance not established.**")
+}
+
+// the docker script's provenance: one candidate image, built from the commit under test, which every zrok2 container
+// ran, the short-lived ones included, and the controller reports; a published image, a stale one, a missing build or
+// missing evidence fails the run rather than passing unseen
+func TestDockerDeploymentProvenance(t *testing.T) {
+	requireTools(t, "bash", "git", "tar", "sha256sum", "sed", "grep", "sort")
+	published := "docker.io/openziti/zrok2:latest"
+	runDeployCases(t, dockerScript, []deployCase{
+		{name: "an unexpected revision fails before anything changes", args: []string{"--expected-revision", otherRevision},
+			wants: []string{"the checkout holds '", "not the expected revision '" + otherRevision + "'",
+				"the candidate could not be identified; nothing was changed"},
+			check: nothingChanged},
+		{name: "an abbreviated expected revision is refused", argsFor: func(r *deployRepo) []string {
+			return []string{"--expected-revision", r.short}
+		}, wants: []string{"is not a full commit hash"}, check: nothingChanged},
+		{name: "a changed tracked file fails before anything changes", runner: true,
+			before: func(t *testing.T, r *deployRepo) {
+				writeFile(t, filepath.Join(r.dir, "docker", "compose", "zrok2-instance", "compose.yml"), "changed\n", 0o644)
+			},
+			wants: []string{"the checkout differs from its commit", "    |  M docker/compose/zrok2-instance/compose.yml"},
+			check: nothingChanged},
+		{name: "a failed candidate build fails the run", fail: "build", runner: true,
+			wants: []string{"    | ERROR: failed to solve", "FAILED at line", "dangerous.docker.test: FAILED"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				if strings.Contains(r.calls(t), " up ") || r.fakeState(t, "pulled") != "" {
+					t.Errorf("the stack started, or pulled, without a candidate:\n%s", inert(r.calls(t)))
+				}
+			}},
+		{name: "a build that leaves no image fails the run", fail: "build-untagged",
+			wants: []string{"does not exist after its build", "dangerous.docker.test: FAILED"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				if strings.Contains(r.calls(t), " up ") {
+					t.Errorf("the stack started without a candidate")
+				}
+			}},
+		{name: "a candidate image without an ID fails the run", fail: "no-image-id",
+			wants: []string{"the candidate image 'localhost/zrok2-candidate:", "' has no image ID", "dangerous.docker.test: FAILED"}},
+		{name: "a build without the revision label fails the run", fail: "no-revision-label",
+			wants: []string{"carries the revision '', not the candidate"}},
+		// the image is gone when the stack starts: compose.candidate.yml forbids the pull that would have run a published
+		// image in its place
+		{name: "a candidate missing when the stack starts is not replaced by a pull", fail: "untag-before-up", runner: true,
+			wants: []string{"    | Error response from daemon: No such image: localhost/zrok2-candidate:", "FAILED at line"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				if pulled := r.fakeState(t, "pulled"); strings.Contains(pulled, "zrok2") {
+					t.Errorf("a zrok2 image was pulled:\n%s", inert(pulled))
+				}
+			}},
+		{name: "a published metrics bridge fails the run", runner: true,
+			vars: map[string]string{"FAKE_CONTAINER_IMAGE": "zrok2-metrics-bridge=" + published},
+			wants: []string{"'zrok2-instance-zrok2-metrics-bridge-1' (zrok2-metrics-bridge, running) ran the image 'sha256:",
+				"('" + published + "'), not the candidate", "dangerous.docker.test: FAILED"},
+			rejects: []string{"every zrok2 container ran the candidate image"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				provenanceFailed(t, r, res)
+				// every other container is still shown, the canary's included
+				assertContains(t, res.stdout+res.stderr, "'zrok2-instance-zrok2-controller-1' (zrok2-controller, running) ran the candidate image",
+					"'zrok2-instance-canary-candidate' (canary, exited (0)) ran the candidate image")
+			}},
+		{name: "a frontend on an earlier image of the same name fails the run",
+			vars: map[string]string{"FAKE_STALE": "zrok2-frontend"},
+			wants: []string{"'zrok2-instance-zrok2-frontend-1' (zrok2-frontend, running) ran the image 'sha256:",
+				"('localhost/zrok2-candidate:"}, check: provenanceFailed},
+		{name: "a canary on another image fails the run", vars: map[string]string{"FAKE_CONTAINER_IMAGE": "canary=" + published},
+			wants: []string{"'zrok2-instance-canary-candidate' (canary, exited (0)) ran the image 'sha256:"}, check: provenanceFailed},
+		{name: "a canary whose container is gone fails the run", vars: map[string]string{"FAKE_RUN_RM": "1"},
+			wants: []string{"could not read which image the container 'zrok2-instance-canary-candidate' ran",
+				"no container of 'canary' was found"}, check: provenanceFailed},
+		{name: "a missing zrok2-init container fails the run", vars: map[string]string{"FAKE_NO_CONTAINER": "zrok2-init"},
+			wants: []string{"no container of 'zrok2-init' was found"}, check: provenanceFailed},
+		{name: "a zrok2 image in another service fails the run", vars: map[string]string{"FAKE_CONTAINER_IMAGE": "postgresql=" + published},
+			wants: []string{"(postgresql, running) ran a zrok2 image, '" + published + "'"}, check: provenanceFailed},
+		{name: "a controller reporting a developer build fails the run", runner: true,
+			vars:  map[string]string{"FAKE_CONTROLLER_VERSION": "v2.0.x [developer build]"},
+			wants: []string{"the running controller reports 'v2.0.x [developer build]', which names no commit"}},
+		{name: "a controller reporting another commit fails the run",
+			vars:  map[string]string{"FAKE_CONTROLLER_VERSION": "v0.0.0 [0123456]"},
+			wants: []string{"the running controller reports 'v0.0.0 [0123456]', built from '0123456', not the candidate"}},
+		// the right image is not enough: a service must be running, and a one-shot container must have succeeded
+		{name: "a stopped frontend fails the run", vars: map[string]string{"FAKE_CONTAINER_STATE": "zrok2-frontend=exited:1"},
+			wants: []string{"'zrok2-instance-zrok2-frontend-1' (zrok2-frontend, exited (1)) ran the candidate image",
+				"'zrok2-instance-zrok2-frontend-1' (zrok2-frontend) is 'exited (1)', not running"}, check: provenanceFailed},
+		{name: "a restarting metrics bridge fails the run", runner: true,
+			vars:  map[string]string{"FAKE_CONTAINER_STATE": "zrok2-metrics-bridge=restarting:0"},
+			wants: []string{"(zrok2-metrics-bridge) is 'restarting', not running"}, check: provenanceFailed},
+		{name: "a failed zrok2-init fails the run", vars: map[string]string{"FAKE_CONTAINER_STATE": "zrok2-init=exited:1"},
+			wants: []string{"'zrok2-instance-zrok2-init-1' (zrok2-init) is 'exited (1)', not exited with status 0"}, check: provenanceFailed},
+		{name: "a canary that exited with an error fails the run", vars: map[string]string{"FAKE_CONTAINER_STATE": "canary=exited:2"},
+			wants: []string{"'zrok2-instance-canary-candidate' (canary) is 'exited (2)', not exited with status 0"}, check: provenanceFailed},
+		{name: "a canary still running fails the run", vars: map[string]string{"FAKE_CONTAINER_STATE": "canary=running:0"},
+			wants: []string{"'zrok2-instance-canary-candidate' (canary) is 'running', not exited with status 0"}, check: provenanceFailed},
+		// another project's container that holds the canary's name is never removed: the canary cannot run, and the
+		// run fails, leaving it as it was
+		{name: "a foreign container with the canary's name is left alone", vars: map[string]string{"FAKE_FOREIGN_CANARY": "1"},
+			wants: []string{"leaving the container 'zrok2-instance-canary-candidate' alone: it is not this instance's canary",
+				"    | Error response from daemon: Conflict. The container name \"/zrok2-instance-canary-candidate\" is already in use",
+				"dangerous.docker.test: FAILED"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				assertContains(t, r.fakeState(t, "containers/zrok2-instance-canary-candidate"), "project=elsewhere\n", "service=web\n")
+			}},
+		// what the controller reports is shown without acting as a workflow command
+		{name: "a hostile controller version is shown inert", runner: true,
+			vars:  map[string]string{"FAKE_CONTROLLER_VERSION": "v0.0.0 [abc]\r::error::SYNTHCOMMAND ##[warning]SYNTHCOMMAND"},
+			wants: []string{"    | ::error::SYNTHCOMMAND ##[\\warning]SYNTHCOMMAND"}},
+	})
+}
+
 const linuxScript = "nfpm/dangerous.linux.test.bash"
 
 // what the linux script generates, in order: the Ziti password, the admin token, the database password and the
@@ -721,9 +1087,45 @@ func linuxDelivered(canary int) func(t *testing.T, r *deployRepo) {
 
 const linuxPurge = "sudo rm -rf /var/lib/ziti-controller"
 
+// linuxProvenance checks the evidence a passing linux run gives: every zrok2 package the candidate's snapshot, the
+// installed binary the package's, every zrok2 service running it, and the binary and the controller reporting the
+// candidate, all of it in the summary
+func linuxProvenance(t *testing.T, r *deployRepo, res deployRun) {
+	t.Helper()
+	out := res.stdout + res.stderr
+	version := "0.0.0~SNAPSHOT-" + r.short + "-1"
+	assertContains(t, out, "candidate revision '"+r.head+"'", "the installed zrok2 files match the package's",
+		"the installed zrok2 binary reports 'v0.0.0 ["+r.short+"]', the candidate",
+		"the running controller reports 'v0.0.0 ["+r.short+"]', the candidate",
+		"every zrok2 package and service is the candidate '"+r.head+"'")
+	summary := r.summaryText(t)
+	for _, p := range zrok2Packages {
+		assertContains(t, out, "package '"+p+"' is at '"+version+"'")
+		assertContains(t, summary, "- package `"+p+"`: `"+version+"`")
+	}
+	for _, u := range []string{"zrok2-controller.service", "zrok2-frontend.service", "zrok2-metrics-bridge.service"} {
+		assertContains(t, out, "'"+u+"' (pid ")
+		assertContains(t, summary, "- `"+u+"` runs `"+filepath.Join(r.bin, "zrok2")+"`, SHA-256 `")
+	}
+	assertContains(t, summary, "- candidate revision: `"+r.head+"`", "- the running controller: `v0.0.0 ["+r.short+"]`",
+		"- package `openziti-controller`: `2.0.0`")
+	// before anything changed, the package files were the candidate's; once installed, the binary is the one in its
+	// package, by SHA-256
+	deb := "zrok2_" + version + "_amd64.deb"
+	for _, p := range zrok2Packages {
+		assertContains(t, out, "'"+p+"_"+version+"_amd64.deb' is '"+p+"' at '"+version+"', the candidate's")
+	}
+	assertContains(t, out, "' is the zrok2 in '"+deb+"', SHA-256 '")
+	assertContains(t, summary, "- installed `"+filepath.Join(r.bin, "zrok2")+"` is the zrok2 in `"+deb+"`, SHA-256 `")
+	if strings.Contains(out, "not checked against") || strings.Contains(out, "WARN:") {
+		t.Errorf("a run against an expected revision says something was not checked")
+	}
+}
+
 func linuxPassed(purges int) func(t *testing.T, r *deployRepo, res deployRun) {
 	return func(t *testing.T, r *deployRepo, res deployRun) {
 		linuxDelivered(2)(t, r)
+		linuxProvenance(t, r, res)
 		r.wantConsumed(t, map[string]string{"create-account:test-password": generated(linuxTestPassword)})
 		if n := strings.Count(r.calls(t), linuxPurge); n != purges {
 			t.Errorf("the instance was purged %d times, want %d", n, purges)
@@ -761,7 +1163,7 @@ func TestLinuxDeploymentScript(t *testing.T) {
 	requireTools(t, "bash", "sha256sum", "sed", "grep", "awk", "jq", "sort")
 	pkg := []string{"--ziti-version", "2.0.0", "--pkg-dir", "../pkgs"}
 	runDeployCases(t, linuxScript, []deployCase{
-		{name: "run passes", args: pkg, pass: true,
+		{name: "run passes", args: pkg, argsFor: expectedRevision, pass: true,
 			wants: []string{"dangerous.linux.test: PASSED", "test account created: test@example.com", "canary account created",
 				"zrok2 bootstrap completed", "    | [INFO] === Bootstrap Complete ===", "    | leak: credential [redacted] in a log line",
 				"    | share ready", "    | " + workflowCommand, "    | enabling with account token [redacted]"},
@@ -771,11 +1173,11 @@ func TestLinuxDeploymentScript(t *testing.T) {
 					t.Errorf("registered masks outside a runner")
 				}
 			}},
-		{name: "run passes on a runner", args: pkg, runner: true, pass: true, check: func(t *testing.T, r *deployRepo, res deployRun) {
+		{name: "run passes on a runner", args: pkg, argsFor: expectedRevision, runner: true, pass: true, check: func(t *testing.T, r *deployRepo, res deployRun) {
 			linuxPassed(2)(t, r, res)
 			wantRegistered(t, res, append(linuxSecrets, generated(linuxTestPassword), accountToken(1), accountToken(2))...)
 		}},
-		{name: "kept instance keeps its configuration", args: append([]string{"--keep"}, pkg...), pass: true,
+		{name: "kept instance keeps its configuration", args: append([]string{"--keep"}, pkg...), argsFor: expectedRevision, pass: true,
 			wants: []string{"keeping test instance (--keep)"}, check: linuxPassed(1)},
 		{name: "only clean", args: []string{"--only-clean"}, pass: true, wants: []string{"cleanup complete"},
 			check: func(t *testing.T, r *deployRepo, res deployRun) {
@@ -856,6 +1258,180 @@ func TestLinuxDeploymentScript(t *testing.T) {
 	})
 }
 
+// the linux script's provenance: packages that are the candidate's snapshot, the installed binary the package's, every
+// zrok2 service running that binary, and the binary and controller reporting the candidate; anything else, or missing
+// evidence, fails the run
+func TestLinuxDeploymentProvenance(t *testing.T) {
+	requireTools(t, "bash", "git", "sha256sum", "sed", "grep", "awk", "jq", "sort")
+	pkg := []string{"--ziti-version", "2.0.0", "--pkg-dir", "../pkgs"}
+	// a run that fails at the provenance phase, after the services started, with their journals shown
+	failed := append([]string{"FAILED at line", "dangerous.linux.test: FAILED"}, linuxDiagnostics...)
+	refused := "dangerous.linux.test: FAILED (the packages are not the candidate's; nothing was changed)"
+	releasePackages := func(t *testing.T, r *deployRepo) {
+		if err := os.RemoveAll(r.pkgs); err != nil {
+			t.Fatal(err)
+		}
+		for _, p := range zrok2Packages {
+			writeFile(t, filepath.Join(r.pkgs, p+"_2.0.12-1_amd64.deb"), "identity=v2.0.12 [0a1b2c3]\n", 0o644)
+		}
+	}
+	candidateDeb := func(r *deployRepo, p string) string {
+		return filepath.Join(r.pkgs, p+"_0.0.0~SNAPSHOT-"+r.short+"-1_amd64.deb")
+	}
+	runDeployCases(t, linuxScript, []deployCase{
+		{name: "packages built from the candidate pass", args: []string{"--ziti-version", "2.0.0"}, argsFor: expectedRevision,
+			runner: true, pass: true, wants: []string{"', the expected one"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				assertContains(t, r.calls(t), "goreleaser release --snapshot")
+				linuxProvenance(t, r, res)
+			}},
+		// the workflow always gives the expected revision; a manual run of pre-built packages without one still checks
+		// the deployment, and says that which commit it came from was not verified
+		{name: "a manual run of release packages passes, unverified", args: pkg, before: releasePackages, pass: true,
+			wants: []string{"WARN:", "manual run: candidate provenance not verified: --pkg-dir without --expected-revision",
+				"package 'zrok2-metrics-bridge' is at '2.0.12-1' (not checked against a candidate)",
+				"the installed zrok2 files match the package's (dpkg --verify)", "is the zrok2 in 'zrok2_2.0.12-1_amd64.deb', SHA-256 '",
+				"'zrok2-frontend.service' (pid 4102) runs '",
+				"the installed zrok2 binary reports 'v2.0.12 [0a1b2c3]' and the running controller 'v2.0.12 [0a1b2c3]' (not checked against a candidate)",
+				"dangerous.linux.test: PASSED (manual run: candidate provenance not verified)"},
+			rejects: []string{"candidate revision '", "the candidate '"},
+			runner:  true,
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				assertContains(t, r.summaryText(t), "**Candidate provenance not verified:**",
+					"- package `zrok2`: `2.0.12-1` (not checked against a candidate)")
+			}},
+		{name: "a run from the checkout's HEAD says it was not checked against an expected revision", args: []string{"--ziti-version", "2.0.0"},
+			pass: true, wants: []string{"WARN:", "no --expected-revision was given, so it is the checkout's HEAD",
+				"dangerous.linux.test: PASSED (the candidate is the checkout's HEAD '"},
+			check: func(t *testing.T, r *deployRepo, res deployRun) {
+				assertContains(t, res.stderr, "the running controller reports 'v0.0.0 ["+r.short+"]', the candidate")
+			}},
+		{name: "an unexpected revision fails before anything changes", args: append(pkg, "--expected-revision", otherRevision),
+			wants: []string{"not the expected revision '" + otherRevision + "'", "nothing was changed"}, check: linuxUnchanged},
+		// goreleaser builds the working tree, so an untracked file would be built under the commit's name
+		{name: "an untracked file fails before anything changes", args: pkg, argsFor: expectedRevision,
+			before: func(t *testing.T, r *deployRepo) {
+				writeFile(t, filepath.Join(r.dir, "stray.go"), "package stray\n", 0o644)
+			},
+			wants: []string{"the checkout differs from its commit", "    | ?? stray.go"}, check: linuxUnchanged},
+		{name: "packages built from another commit fail before anything changes", args: []string{"--ziti-version", "2.0.0"},
+			argsFor: expectedRevision, runner: true, vars: map[string]string{"FAKE_GORELEASER_COMMIT": "0123456"},
+			wants: []string{"'zrok2_0.0.0~SNAPSHOT-0123456-1_amd64.deb' is at '0.0.0~SNAPSHOT-0123456-1', built from '0123456', not the candidate", refused},
+			check: linuxUnchanged},
+		{name: "pre-built packages of another commit fail before anything changes", args: pkg, argsFor: expectedRevision,
+			before: func(t *testing.T, r *deployRepo) { r.writePackages(t, "0123456") },
+			wants:  []string{"'zrok2-metrics-bridge_0.0.0~SNAPSHOT-0123456-1_amd64.deb' is at '0.0.0~SNAPSHOT-0123456-1'", refused},
+			check:  linuxUnchanged},
+		{name: "release packages fail before anything changes", args: pkg, argsFor: expectedRevision, before: releasePackages,
+			wants: []string{"'zrok2_2.0.12-1_amd64.deb' is at '2.0.12-1', which is not a snapshot naming a commit", refused},
+			check: linuxUnchanged},
+		{name: "a missing package fails before anything changes", args: pkg, argsFor: expectedRevision,
+			before: func(t *testing.T, r *deployRepo) {
+				if err := os.Remove(candidateDeb(r, "zrok2-metrics-bridge")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wants: []string{"holds 0 .deb files of 'zrok2-metrics-bridge', not one", refused}, check: linuxUnchanged},
+		// the installation takes every matching file, so a second package of the same name is refused
+		{name: "a second package of the same name fails before anything changes", args: pkg, argsFor: expectedRevision,
+			before: func(t *testing.T, r *deployRepo) {
+				writeFile(t, filepath.Join(r.pkgs, "zrok2_2.0.12-1_amd64.deb"), "", 0o644)
+			},
+			wants: []string{"holds 2 .deb files of 'zrok2', not one", refused}, check: linuxUnchanged},
+		{name: "a package file holding another package fails before anything changes", args: pkg, argsFor: expectedRevision,
+			before: func(t *testing.T, r *deployRepo) {
+				writeFile(t, candidateDeb(r, "zrok2-frontend"), "package=zrok2-agent\n", 0o644)
+			},
+			wants: []string{"_amd64.deb' holds the package 'zrok2-agent', not 'zrok2-frontend'", refused}, check: linuxUnchanged},
+		// a run that stops before its setup leaves an existing instance as it was, without --keep as well
+		{name: "a missing zrok2 package file leaves an existing instance untouched", args: pkg,
+			before: func(t *testing.T, r *deployRepo) {
+				if err := os.Remove(candidateDeb(r, "zrok2")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wants:   []string{"no zrok2_*.deb files found", stoppedBeforeSetup, "dangerous.linux.test: FAILED"},
+			rejects: []string{"--- journal:"}, check: linuxUnchanged},
+		{name: "a missing package directory leaves an existing instance untouched", runner: true,
+			args:    []string{"--ziti-version", "2.0.0", "--pkg-dir", "../no-such-dir"},
+			wants:   []string{stoppedBeforeSetup, "dangerous.linux.test: FAILED"},
+			rejects: []string{"--- journal:"}, check: linuxUnchanged},
+		{name: "a failed package build leaves an existing instance untouched", args: []string{"--ziti-version", "2.0.0"},
+			argsFor: expectedRevision, fail: "goreleaser",
+			wants:   []string{"    | release failed: build failed", stoppedBeforeSetup, "dangerous.linux.test: FAILED"},
+			rejects: []string{"--- journal:"}, check: linuxUnchanged},
+		{name: "a missing package in a manual run fails the run", args: pkg,
+			before: func(t *testing.T, r *deployRepo) {
+				if err := os.Remove(candidateDeb(r, "zrok2-metrics-bridge")); err != nil {
+					t.Fatal(err)
+				}
+			},
+			wants: []string{"the package 'zrok2-metrics-bridge' is not installed"}},
+		// what is installed is checked again, whatever installed it
+		{name: "an installed package of another commit fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_INSTALLED_VERSION": "zrok2-frontend=0.0.0~SNAPSHOT-0123456-1"},
+			wants: []string{"the package 'zrok2-frontend' is at '0.0.0~SNAPSHOT-0123456-1', built from '0123456', not the candidate"}},
+		{name: "an installed release package fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_INSTALLED_VERSION": "zrok2-controller=2.0.12-1"},
+			wants: []string{"the package 'zrok2-controller' is at '2.0.12-1', which is not a snapshot naming a commit"}},
+		// dpkg reports a version for a package that is unpacked but not configured, or removed with its configuration
+		// files kept
+		{name: "an unpacked package fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_PKG_STATUS": "zrok2-frontend=unpacked"},
+			wants: append([]string{"the package 'zrok2-frontend' is 'install ok unpacked' at '0.0.0~SNAPSHOT-"}, failed...)},
+		{name: "a package with only its configuration files fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_PKG_STATUS": "zrok2=config-files"},
+			wants: []string{"the package 'zrok2' is 'deinstall ok config-files' at '0.0.0~SNAPSHOT-", ", not installed"}},
+		// dpkg --verify can report a difference and exit 0, or fail without a report
+		{name: "an installed binary that differs from its package fails the run", args: pkg, argsFor: expectedRevision,
+			fail: "verify", runner: true,
+			wants: append([]string{"the installed zrok2 files differ from the package's (dpkg --verify, exit 0)", "    | ??5?????? /usr/bin/zrok2"}, failed...)},
+		{name: "a failed dpkg verification without a report fails the run", args: pkg, argsFor: expectedRevision,
+			fail: "verify-status", wants: []string{"the installed zrok2 files differ from the package's (dpkg --verify, exit 1)"}},
+		// without the checksums dpkg records, dpkg --verify finds nothing; the payload of the candidate's package does
+		{name: "an installed binary that is not the package's payload fails the run", args: pkg, argsFor: expectedRevision,
+			fail: "payload-differs", runner: true,
+			wants: append([]string{"the installed zrok2 files match the package's (dpkg --verify)", "/zrok2' has SHA-256 '",
+				"', not that of the zrok2 in 'zrok2_0.0.0~SNAPSHOT-"}, failed...)},
+		{name: "a service running another executable fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_RUNNING_EXE": "zrok2-frontend.service=other"},
+			wants: []string{"'zrok2-frontend.service' (pid 4102) runs '/usr/local/bin/zrok2', not the installed '"}},
+		{name: "a service running a replaced binary fails the run", args: pkg, argsFor: expectedRevision, runner: true,
+			vars:  map[string]string{"FAKE_RUNNING_EXE": "zrok2-metrics-bridge.service=deleted"},
+			wants: []string{"'zrok2-metrics-bridge.service' (pid 4103) runs '", "/zrok2 (deleted)', not the installed '"}},
+		{name: "a service running other content at the installed path fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_RUNNING_EXE": "zrok2-controller.service=differs"},
+			wants: []string{"'zrok2-controller.service' (pid 4101) runs '", "/zrok2' with SHA-256 '", "', not the installed file's '"}},
+		{name: "a service running a copy of the installed binary fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_RUNNING_EXE": "zrok2-frontend.service=copy"},
+			wants: []string{"'zrok2-frontend.service' (pid 4102) runs '/usr/local/bin/zrok2', not the installed '"}},
+		{name: "a service without a main process fails the run", args: pkg, argsFor: expectedRevision,
+			fail: "no-pid-zrok2-controller.service", wants: []string{"'zrok2-controller.service' has no main process"}},
+		{name: "an installed developer build fails the run", args: pkg, argsFor: expectedRevision,
+			vars:  map[string]string{"FAKE_ZROK2_IDENTITY": "v2.0.x [developer build]"},
+			wants: []string{"the installed zrok2 binary reports 'v2.0.x [developer build]', which names no commit"}},
+		{name: "a controller reporting another commit fails the run", args: pkg, argsFor: expectedRevision, runner: true,
+			vars:  map[string]string{"FAKE_CONTROLLER_VERSION": "v0.0.0 [0123456]"},
+			wants: []string{"the running controller reports 'v0.0.0 [0123456]', built from '0123456', not the candidate"}},
+	})
+}
+
+// what a run that stopped before its setup says of an existing instance
+const stoppedBeforeSetup = "the run stopped before its setup; any existing instance was left as it was"
+
+// linuxUnchanged checks that a refused run changed nothing on the host: it removed, purged, installed, started and
+// logged in to nothing
+func linuxUnchanged(t *testing.T, r *deployRepo, res deployRun) {
+	t.Helper()
+	calls := r.calls(t)
+	for _, c := range []string{"rm -rf", "dpkg ", "apt-get", "systemctl", "ziti "} {
+		if strings.Contains(calls, c) {
+			t.Errorf("a run refused before its setup changed the host ('%s'):\n%s", c, inert(calls))
+			return
+		}
+	}
+}
+
 // the two scripts carry the same credential handling
 func TestDeploymentCredentialHandlingMatches(t *testing.T) {
 	block := func(path, end string) string {
@@ -899,6 +1475,11 @@ func (r *deployRepo) runJobStep(t *testing.T, s workflowStep, opts deployOpts, o
 			v = strings.ReplaceAll(v, expr, value)
 		}
 		v = strings.ReplaceAll(v, "${{ runner.temp }}", runnerTemp)
+		sha := opts.sha
+		if sha == "" {
+			sha = r.head
+		}
+		v = strings.ReplaceAll(v, "${{ github.sha }}", sha)
 		if strings.Contains(v, "${{") {
 			t.Fatalf("step '%s' has an expression this test does not model: '%s'", s.Name, oneLine(v))
 		}
@@ -969,10 +1550,12 @@ func TestDockerComposeJob(t *testing.T) {
 		copyFile(t, filepath.Join(repoRoot(t), "tests", "integration-workflow", "check-results.py"),
 			filepath.Join(r.dir, "tests", "integration-workflow", "check-results.py"))
 		copyFile(t, filepath.Join("testdata", "bin", "pytest"), filepath.Join(r.dir, "sdk", "python", ".venv", "bin", "pytest"))
+		r.commit(t)
 		res, masks := r.runJobStep(t, start, deployOpts{}, nil)
 		if res.status != 0 {
 			t.Fatalf("the deployment step failed with status %d", res.status)
 		}
+		dockerProvenance(t, r, res)
 		if res, _ = r.runJobStep(t, python, deployOpts{masked: masks}, map[string]string{"FAKE_PYTEST": "pass"}); res.status != 0 {
 			t.Fatalf("the python step failed with status %d", res.status)
 		}
@@ -981,6 +1564,18 @@ func TestDockerComposeJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertContains(t, string(data), "token_sha256="+digest(generated(1)))
+	})
+
+	// the step passes github.sha as the expected revision: a checkout of another commit fails it
+	t.Run("a checkout other than github.sha", func(t *testing.T) {
+		t.Parallel()
+		r := newDeployRepo(t)
+		res, _ := r.runJobStep(t, start, deployOpts{sha: otherRevision}, nil)
+		if res.status == 0 {
+			t.Fatalf("the deployment step passed on a checkout of another commit")
+		}
+		assertContains(t, res.stderr, "not the expected revision '"+otherRevision+"'")
+		nothingChanged(t, r, res)
 	})
 
 	t.Run("failure diagnostics", func(t *testing.T) {
@@ -1023,11 +1618,13 @@ func TestLinuxDeployJob(t *testing.T) {
 		r := newDeployRepo(t)
 		copyFile(t, filepath.Join(repoRoot(t), "tests", "integration-workflow", "check-results.py"),
 			filepath.Join(r.dir, "tests", "integration-workflow", "check-results.py"))
+		r.commit(t)
 		res, masks := r.runJobStep(t, deploy, deployOpts{}, nil)
 		if res.status != 0 {
 			t.Fatalf("the deployment step failed with status %d", res.status)
 		}
 		assertContains(t, r.calls(t), "goreleaser release --snapshot")
+		linuxProvenance(t, r, res)
 		recordings, err := filepath.Abs(filepath.Join("testdata", "gotest", "recorded"))
 		if err != nil {
 			t.Fatal(err)
@@ -1042,6 +1639,19 @@ func TestLinuxDeployJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertContains(t, string(data), "token_sha256="+digest(generated(2)))
+	})
+
+	t.Run("a checkout other than github.sha", func(t *testing.T) {
+		t.Parallel()
+		r := newDeployRepo(t)
+		res, _ := r.runJobStep(t, deploy, deployOpts{sha: otherRevision}, nil)
+		if res.status == 0 {
+			t.Fatalf("the deployment step passed on a checkout of another commit")
+		}
+		assertContains(t, res.stderr, "not the expected revision '"+otherRevision+"'")
+		if strings.Contains(r.calls(t), "goreleaser") {
+			t.Errorf("the deployment step built packages of a checkout it could not identify")
+		}
 	})
 
 	// the diagnostics step is a separate invocation, which shows each unit's state alone, whether the configuration
@@ -1423,5 +2033,123 @@ func TestDeployPreflight(t *testing.T) {
 				t.Errorf("ran '%s' before the preflight refused", oneLine(fmt.Sprint(got)))
 			}
 		})
+	}
+}
+
+// the zrok2 services in compose.yml: those whose image is the published zrok2 image
+func zrok2ComposeServices(t *testing.T, instance string) []string {
+	t.Helper()
+	var names []string
+	for name, svc := range loadComposeFile(t, filepath.Join(instance, "compose.yml")) {
+		if strings.Contains(svc.Image, "openziti/zrok2") {
+			names = append(names, name)
+		}
+	}
+	sort.Strings(names)
+	if len(names) < 4 {
+		t.Fatalf("compose.yml has %d zrok2 services, want at least 4", len(names))
+	}
+	return names
+}
+
+// the compose files: compose.candidate.yml runs every zrok2 service of the stack, and the canary, on the candidate
+// image the script names and never pulls; compose.build.yml, for building from source by hand, builds every zrok2
+// service, the metrics bridge included, rather than leaving one to pull the published image
+func TestComposeFilesProvenance(t *testing.T) {
+	instance := filepath.Join(repoRoot(t), "docker", "compose", "zrok2-instance")
+	services := zrok2ComposeServices(t, instance)
+	candidate := loadComposeFile(t, filepath.Join(instance, "compose.candidate.yml"))
+	for _, name := range append(slices.Clone(services), "canary") {
+		svc, ok := candidate[name]
+		if !ok {
+			t.Errorf("compose.candidate.yml does not set the image of '%s'", name)
+			continue
+		}
+		if !strings.HasPrefix(svc.Image, "${ZROK2_CANDIDATE_IMAGE:?") {
+			t.Errorf("compose.candidate.yml gives '%s' the image '%s', not the required candidate", name, oneLine(svc.Image))
+		}
+		if svc.PullPolicy != "never" {
+			t.Errorf("compose.candidate.yml lets '%s' pull, with the policy '%s'", name, oneLine(svc.PullPolicy))
+		}
+		if svc.Build != nil {
+			t.Errorf("compose.candidate.yml builds '%s'", name)
+		}
+	}
+	build := loadComposeFile(t, filepath.Join(instance, "compose.build.yml"))
+	for _, name := range services {
+		if svc, ok := build[name]; !ok || svc.Build == nil || svc.Build.Dockerfile != "docker/compose/zrok2-instance/Dockerfile.build" {
+			t.Errorf("compose.build.yml does not build '%s' from Dockerfile.build", name)
+		}
+	}
+	script, err := os.ReadFile(filepath.Join(repoRoot(t), dockerScript))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(script), "export COMPOSE_FILE=\"compose.yml:compose.canary.yml\"\n") {
+		t.Errorf("%s does not set its own compose files", dockerScript)
+	}
+}
+
+// Dockerfile.build: the binary takes its identity from the build arguments; the UIs built in the image are copied
+// after the source, so that a dist directory in the context cannot replace them; an npm failure fails the build rather
+// than falling back to an install that ignores the lockfile; and its ignore file keeps credentials and local build
+// products out of the context
+func TestDockerfileBuildProvenance(t *testing.T) {
+	instance := filepath.Join(repoRoot(t), "docker", "compose", "zrok2-instance")
+	data, err := os.ReadFile(filepath.Join(instance, "Dockerfile.build"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	dockerfile := string(data)
+	assertContains(t, dockerfile, "ARG ZROK2_VERSION", "ARG ZROK2_HASH",
+		"-X github.com/openziti/zrok/v2/build.Version=${ZROK2_VERSION}", "-X github.com/openziti/zrok/v2/build.Hash=${ZROK2_HASH}")
+	source := strings.Index(dockerfile, "\nCOPY . .\n")
+	for _, dist := range []string{"COPY --from=ui-builder /src/ui/dist ui/dist/", "COPY --from=agent-ui-builder /src/agent/agentUi/dist agent/agentUi/dist/"} {
+		if i := strings.Index(dockerfile, dist); source < 0 || i < source {
+			t.Errorf("Dockerfile.build copies '%s' before the source, which can replace it", dist)
+		}
+	}
+	if strings.Contains(dockerfile, "npm install") {
+		t.Errorf("Dockerfile.build can fall back to 'npm install'")
+	}
+	data, err = os.ReadFile(filepath.Join(instance, "Dockerfile.build.dockerignore"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	patterns := map[string]bool{}
+	for _, line := range strings.Split(string(data), "\n") {
+		if line = strings.TrimSpace(line); line != "" && !strings.HasPrefix(line, "#") {
+			patterns[line] = true
+		}
+	}
+	for _, want := range []string{"**/.env", "**/.env.*", "**/node_modules", "ui/dist", "agent/agentUi/dist", ".git", "dist", "**/.venv"} {
+		if !patterns[want] {
+			t.Errorf("Dockerfile.build.dockerignore does not exclude '%s'", want)
+		}
+	}
+	for p := range patterns {
+		if strings.HasPrefix(p, "!") {
+			t.Errorf("Dockerfile.build.dockerignore re-includes '%s'", p)
+		}
+	}
+}
+
+// the two scripts identify the candidate with the same code
+func TestCandidateIdentityMatches(t *testing.T) {
+	block := func(path string) string {
+		data, err := os.ReadFile(filepath.Join(repoRoot(t), path))
+		if err != nil {
+			t.Fatal(err)
+		}
+		s := string(data)
+		i := strings.Index(s, "# ============================================================\n# Candidate identity\n")
+		j := strings.Index(s, "# ============================================================\n# Utilities")
+		if i < 0 || j < i {
+			t.Fatalf("%s has no candidate identity block", path)
+		}
+		return s[i:j]
+	}
+	if block(dockerScript) != block(linuxScript) {
+		t.Errorf("the candidate identity code in %s and %s differs", dockerScript, linuxScript)
 	}
 }

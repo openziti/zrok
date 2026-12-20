@@ -88,6 +88,69 @@ fake_command_line() {
     printf 'a legacy ##[warning]SYNTHCOMMAND inside a line\n'
 }
 
+# the build identity of the installed zrok2 binary: FAKE_ZROK2_IDENTITY, or what the fake dpkg installed
+fake_installed_identity() {
+    if [[ -n "${FAKE_ZROK2_IDENTITY:-}" ]]; then
+        printf '%s' "${FAKE_ZROK2_IDENTITY}"
+    elif [[ -f "${FAKE_STATE}/zrok2-identity" ]]; then
+        cat "${FAKE_STATE}/zrok2-identity"
+    else
+        printf 'v2.0.x [developer build]'
+    fi
+}
+
+# the version the running controller reports: FAKE_CONTROLLER_VERSION, or the build identity of the image its
+# container runs (the fake docker), or of the installed binary its service runs
+fake_controller_version() {
+    if [[ -n "${FAKE_CONTROLLER_VERSION:-}" ]]; then
+        printf '%s' "${FAKE_CONTROLLER_VERSION}"
+    elif [[ -f "${FAKE_STATE}/controller-version" ]]; then
+        cat "${FAKE_STATE}/controller-version"
+    else
+        fake_installed_identity
+    fi
+}
+
+# the zrok2 services' main processes, unless FAKE_FAIL 'no-pid-<unit>' leaves one without
+fake_units=(zrok2-controller.service zrok2-frontend.service zrok2-metrics-bridge.service)
+fake_main_pid() {
+    local i
+    for i in "${!fake_units[@]}"; do
+        if [[ "${fake_units[i]}" == "$1" ]]; then
+            if fake_fails "no-pid-$1"; then echo 0; else echo $(( 4101 + i )); fi
+            return 0
+        fi
+    done
+    echo 0
+}
+
+# fake_proc_exe <readlink|sha256sum> <pid>: a zrok2 service's executable, as /proc/<pid>/exe shows it: the installed
+# zrok2 binary, which in these tests is the fake zrok2 itself, unless FAKE_RUNNING_EXE names the unit with 'other' (a
+# different file), 'copy' (the same content at another path), 'deleted' (the binary replaced on disk since the process
+# started) or 'differs' (the same path with other content, as a service in its own mount namespace may see)
+fake_proc_exe() {
+    local unit kind path sum bin
+    bin="$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")/bin"
+    if (( $2 < 4101 || $2 >= 4101 + ${#fake_units[@]} )); then
+        echo "${1}: /proc/$2/exe: No such file or directory" >&2
+        return 1
+    fi
+    unit="${fake_units[$2 - 4101]}"
+    kind="$(tr ',' '\n' <<< "${FAKE_RUNNING_EXE:-}" | sed -n "s/^${unit}=//p")"
+    case "${kind}" in
+        other)   path="/usr/local/bin/zrok2"; sum="$(fake_digest "another zrok2")" ;;
+        copy)    path="/usr/local/bin/zrok2"; sum="$(sha256sum "${bin}/zrok2" | cut -d' ' -f1)" ;;
+        deleted) path="${bin}/zrok2 (deleted)"; sum="$(fake_digest "the replaced zrok2")" ;;
+        differs) path="${bin}/zrok2"; sum="$(fake_digest "a zrok2 of other content")" ;;
+        *)       path="${bin}/zrok2"; sum="$(sha256sum "${bin}/zrok2" | cut -d' ' -f1)" ;;
+    esac
+    if [[ "$1" == readlink ]]; then
+        printf '%s\n' "${path}"
+    else
+        printf '%s  /proc/%s/exe\n' "${sum}" "$2"
+    fi
+}
+
 # reads KEY=value lines from an env file without running it
 fake_env_value() {
     local file="$1" key="$2"

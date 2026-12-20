@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # stands in for sudo in the deployment script tests. it never runs a host command with privilege, or at all, unless
 # it is one of the fakes in this directory or a read (awk, grep) of the fake configuration. rm is recorded and not
-# run. the Ziti packages' bootstrap scripts are faked here: they receive the answers file's credentials, and print
+# run. readlink and sha256sum of /proc/<pid>/exe read the fake /proc (fake_proc_exe). the Ziti packages' bootstrap scripts are faked here: they receive the answers file's credentials, and print
 # them, as a traced script would. anything else is refused, recorded in $FAKE_STATE/refused, and fails the test.
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
@@ -27,6 +27,11 @@ case "${cmd}" in
         exit 0 ;;
     awk|grep)
         exec "$(command -pv "${cmd}")" "$@" ;;
+    readlink|sha256sum)
+        # a zrok2 service's executable, read from the fake /proc
+        [[ "$#" == 1 && "$1" =~ ^/proc/([0-9]+)/exe$ ]] || refuse "${cmd}" "$@"
+        fake_proc_exe "${cmd}" "${BASH_REMATCH[1]}"
+        exit ;;
     bash)
         [[ "${1:-}" == "-s" ]] || refuse bash "$@"
         cat > /dev/null

@@ -75,9 +75,13 @@ jobs:
           fi
           echo "ZITI_TEST_VERSION=${V}" | tee -a "$GITHUB_OUTPUT"
 
+      # the candidate is the commit actions/checkout checked out, github.sha: the dispatched or pushed commit, or for a
+      # pull request the test merge commit of its head into the base branch. the script builds one image from it, runs
+      # every zrok2 service on that image and fails unless each one, and the controller's reported version, is shown to
+      # be it.
       - name: Start zrok2 instance (built from source)
         run: |
-          ARGS=(--keep --ziti-tag "${{ steps.ziti-docker-version.outputs.ZITI_TEST_VERSION }}")
+          ARGS=(--keep --expected-revision "${{ github.sha }}" --ziti-tag "${{ steps.ziti-docker-version.outputs.ZITI_TEST_VERSION }}")
           if [[ -n "${{ vars.ZITI_TEST_REPO }}" ]]; then
             ARGS+=(--ziti-repo "${{ vars.ZITI_TEST_REPO }}")
           fi
@@ -198,6 +202,8 @@ jobs:
           fi
           echo "ZITI_TEST_VERSION=${V}" | tee -a "$GITHUB_OUTPUT"
 
+      # the candidate is github.sha, as in the docker job. the script fails unless the installed packages are its
+      # snapshot and the running zrok2 services and controller are shown to be it.
       - name: Run Linux deployment test (keep instance)
         env:
           ZITIPAX_DEB: ${{ vars.ZITIPAX_DEB }}
@@ -205,6 +211,7 @@ jobs:
         run: |
           bash ./nfpm/dangerous.linux.test.bash \
             --keep \
+            --expected-revision "${{ github.sha }}" \
             --ziti-version "${{ steps.ziti-version.outputs.ZITI_TEST_VERSION }}"
 
       # the admin token is the first entry under admin.secrets in the controller configuration the bootstrap wrote

@@ -16,7 +16,10 @@
 #   --ziti-version <version>  Ziti package version to install (e.g., 2.0.0, 2.0.0-rc5)
 #   --source-dir <dir>        zrok source tree root (default: auto-detected from
 #                             script location)
-#   --pkg-dir <dir>           use pre-built packages from <dir> (skip building)
+#   --expected-revision <sha> fail unless the source tree's commit is this one
+#   --pkg-dir <dir>           use pre-built packages from <dir> (skip building); without
+#                             --expected-revision, a manual run that does not verify
+#                             which commit they were built from
 #   --keep                    keep the test instance running on exit (for inspection)
 #   --only-clean              tear down a kept instance and exit
 #   --diagnostics             print each service's state, redacted, and exit
@@ -43,6 +46,17 @@
 #   # NOTE: |& (or 2>&1 |) pipes both streams to tee, but the shell reports
 #   # tee's exit code (always 0). Use ${PIPESTATUS[0]} to get the script's exit.
 #
+# Provenance: the candidate is the source tree's commit, which must be the expected revision when one is given, with
+# no uncommitted change or untracked file in the tree. The packages, built from it or given with --pkg-dir, must be
+# its goreleaser snapshot: before anything is changed, the script requires one .deb of each zrok2 package whose
+# version names the commit ('~SNAPSHOT-<short commit>'). Once the services run, it checks that every zrok2 package is
+# installed at that version, that the installed zrok2 binary is the one in the candidate's .deb (by SHA-256, and by
+# dpkg --verify), that each zrok2 service runs that file (its /proc/<pid>/exe, by path and SHA-256), and that the
+# binary and the running controller report the candidate's commit. It fails on any mismatch or missing evidence,
+# which goes to the log and, on a runner, the step summary. The workflow always gives --expected-revision. A manual
+# run with --pkg-dir and without it checks the same deployment, except which commit the packages came from, and says
+# so in its result. Release versioning and packaging are unchanged.
+#
 # Credentials: the script generates the Ziti and zrok2 admin secrets, the database password and InfluxDB
 # credentials it passes to zrok2-bootstrap.bash, and the test account's password, and prints none of them, nor the
 # account tokens it receives. Its own messages pass through redact, which hides each registered credential, Ziti
@@ -67,7 +81,10 @@ Usage: dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [
 
   --ziti-version <version>  Ziti package version to install from APT (e.g., 2.0.0)
   --source-dir <dir>        zrok source tree (default: auto-detected)
-  --pkg-dir <dir>           use pre-built packages (skip building)
+  --expected-revision <sha> fail unless the source tree's commit is this one
+  --pkg-dir <dir>           use pre-built packages (skip building); without
+                            --expected-revision, a manual run that does not verify
+                            which commit they were built from
   --keep                    keep the test instance running on exit (for inspection)
   --only-clean              run cleanup only (tear down a kept instance) and exit
   --diagnostics             print each service's state, redacted, and exit
@@ -255,7 +272,82 @@ log_section() { redact "$1"; print_lines '\n\033[1;36m=== %s ===\033[0m\n\n' "${
 log_info()    { redact "$1"; print_lines '\033[34mINFO:\033[0m %s\n' "${_redacted}" >&2; }
 log_error()   { redact "$1"; print_lines '\033[31mERROR:\033[0m %s\n' "${_redacted}" >&2; }
 log_pass()    { redact "$1"; print_lines '\033[32mPASS:\033[0m %s\n' "${_redacted}" >&2; }
+log_warn()    { redact "$1"; print_lines '\033[33mWARN:\033[0m %s\n' "${_redacted}" >&2; }
 log_fail()    { redact "$1"; print_lines '\033[31mFAIL:\033[0m %s\n' "${_redacted}" >&2; }
+
+# ============================================================
+# Candidate identity
+# ============================================================
+
+# the candidate is the commit the source checkout holds. every zrok2 artifact the run starts must identify itself as
+# built from it, and the evidence is shown in the log and kept in the step summary.
+CANDIDATE_REVISION=""
+CANDIDATE_SHORT=""
+
+# summary_line <text>: adds a line of evidence to the step summary, when there is one, redacted, with every character
+# that is not printable replaced
+summary_line() {
+    [[ -n "${GITHUB_STEP_SUMMARY:-}" ]] || return 0
+    redact "$1"
+    printf '%s\n' "${_redacted//[^[:print:]]/?}" >> "${GITHUB_STEP_SUMMARY}"
+}
+
+# resolve_candidate <source dir> <expected revision, or empty> <untracked>: sets CANDIDATE_REVISION and
+# CANDIDATE_SHORT to the checkout's commit, after checking that it is the expected one, when one is given, and that
+# the checkout holds nothing a build would take in under the commit's name: no change to a tracked file and, when
+# <untracked> is 'normal', no untracked file outside .gitignore. a build that reads the commit alone passes 'no'.
+resolve_candidate() {
+    local _dir="$1" _expected="$2" _untracked="$3" _revision _changes
+    if [[ -n "${_expected}" && ! "${_expected}" =~ ^[0-9a-f]{40}$ ]]; then
+        log_error "the expected revision '${_expected}' is not a full commit hash"
+        return 1
+    fi
+    if ! _revision="$(git -C "${_dir}" rev-parse --verify --quiet 'HEAD^{commit}')" || [[ -z "${_revision}" ]]; then
+        log_error "'${_dir}' is not a git checkout with a commit, so the candidate cannot be identified"
+        return 1
+    fi
+    if [[ -n "${_expected}" && "${_revision}" != "${_expected}" ]]; then
+        log_error "the checkout holds '${_revision}', not the expected revision '${_expected}'"
+        return 1
+    fi
+    if ! _changes="$(git -C "${_dir}" status --porcelain --untracked-files="${_untracked}")"; then
+        log_error "could not read the state of the checkout '${_dir}'"
+        return 1
+    fi
+    if [[ -n "${_changes}" ]]; then
+        log_error "the checkout differs from its commit '${_revision}', which would not identify what is built; commit, stash or remove:"
+        redact_stream <<< "${_changes}" >&2
+        return 1
+    fi
+    CANDIDATE_REVISION="${_revision}"
+    CANDIDATE_SHORT="$(git -C "${_dir}" rev-parse --short "${_revision}")"
+    if [[ -n "${_expected}" ]]; then
+        log_pass "candidate revision '${CANDIDATE_REVISION}', the expected one"
+        summary_line "- candidate revision: \`${CANDIDATE_REVISION}\` (the expected revision)"
+    else
+        PROVENANCE_NOTE="the candidate is the checkout's HEAD '${CANDIDATE_SHORT}', not checked against an expected revision"
+        log_warn "candidate revision '${CANDIDATE_REVISION}': no --expected-revision was given, so it is the checkout's HEAD, not checked against an expected revision"
+        summary_line "- candidate revision: \`${CANDIDATE_REVISION}\` (the checkout's HEAD; no expected revision was given)"
+    fi
+}
+
+# check_identity <what> <reported identity>: whether a build identity, '<version> [<commit>]' as build.String prints
+# it, names the candidate. a developer build, which names no commit, does not.
+check_identity() {
+    local _what="$1" _reported="$2" _commit
+    local _identity='^v[0-9]+[.][0-9]+[.][0-9]+[^[:space:]]* \[([0-9a-f]{7,40})\]$'
+    if [[ ! "${_reported}" =~ ${_identity} ]]; then
+        log_error "${_what} reports '${_reported}', which names no commit: not an identified candidate build"
+        return 1
+    fi
+    _commit="${BASH_REMATCH[1]}"
+    if [[ "${CANDIDATE_REVISION}" != "${_commit}"* ]]; then
+        log_error "${_what} reports '${_reported}', built from '${_commit}', not the candidate '${CANDIDATE_SHORT}'"
+        return 1
+    fi
+    log_pass "${_what} reports '${_reported}', the candidate"
+    summary_line "- ${_what}: \`${_reported}\`"
+}
 
 # ============================================================
 # Utilities
@@ -407,6 +499,11 @@ run_openziti_install() {
 
 _exit_code=0
 _fail_summary=""
+# set once the run enters its destructive setup, after the candidate and packages are validated and the warning has
+# passed. before that, an exit, failed or interrupted, leaves any existing instance as it was, --keep or not.
+_setup_started=0
+# set when the run verifies less than the candidate against an expected revision; the result line names it
+PROVENANCE_NOTE=""
 _err_handler() {
     _exit_code=$?
     trap - ERR  # prevent re-entry
@@ -416,6 +513,8 @@ _err_handler() {
     [[ "${_command}" != return* ]] || _command="a function called on this line failed"
     _fail_summary="FAILED at line ${BASH_LINENO[0]}: ${_command} (exit ${_exit_code})"
     log_error "${_fail_summary}"
+    # before the setup, the services are not this run's, so there is nothing of it to diagnose
+    (( _setup_started )) || exit "${_exit_code}"
     # Redirect to stderr so diagnostics don't pollute command substitution stdout
     dump_journal ziti-controller.service >&2
     dump_journal ziti-router.service >&2
@@ -492,7 +591,9 @@ cleanup_on_exit() {
         _exit_code="${_real_exit}"
         _fail_summary="exited with status ${_real_exit} (may be nounset or syntax error)"
     fi
-    if (( KEEP )); then
+    if (( ! _setup_started )); then
+        log_info "the run stopped before its setup; any existing instance was left as it was"
+    elif (( KEEP )); then
         log_info "keeping test instance (--keep); run with --only-clean to tear down"
     else
         log_section "Cleanup (on exit)"
@@ -511,7 +612,7 @@ cleanup_on_exit() {
     # Print a clear one-line result summary
     echo >&2
     if (( _exit_code == 0 )); then
-        log_pass "dangerous.linux.test: PASSED"
+        log_pass "dangerous.linux.test: PASSED${PROVENANCE_NOTE:+ (${PROVENANCE_NOTE})}"
     else
         log_fail "dangerous.linux.test: FAILED (exit ${_exit_code})"
         if [[ -n "${_fail_summary}" ]]; then
@@ -559,7 +660,10 @@ Usage: dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [
 
   --ziti-version <version>  Ziti package version to install from APT (e.g., 2.0.0)
   --source-dir <dir>        zrok source tree (default: auto-detected)
-  --pkg-dir <dir>           use pre-built packages (skip building)
+  --expected-revision <sha> fail unless the source tree's commit is this one
+  --pkg-dir <dir>           use pre-built packages (skip building); without
+                            --expected-revision, a manual run that does not verify
+                            which commit they were built from
   --keep                    keep the test instance running on exit (for inspection)
   --only-clean              run cleanup only (tear down a kept instance) and exit
   --diagnostics             print each service's state, redacted, and exit
@@ -574,18 +678,20 @@ EOF
 
 ZITI_VERSION=""
 SOURCE_DIR=""
+EXPECTED_REVISION=""
 PKG_DIR_ARG=""
 ONLY_CLEAN=0
 DIAGNOSTICS=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
-        --ziti-version) ZITI_VERSION="$2"; shift 2 ;;
-        --source-dir)   SOURCE_DIR="$2"; shift 2 ;;
-        --pkg-dir)      PKG_DIR_ARG="$2"; shift 2 ;;
-        --keep)         KEEP=1; shift ;;
-        --only-clean)   ONLY_CLEAN=1; shift ;;
-        --diagnostics)  DIAGNOSTICS=1; shift ;;
-        *)              usage ;;
+        --ziti-version)      ZITI_VERSION="$2"; shift 2 ;;
+        --source-dir)        SOURCE_DIR="$2"; shift 2 ;;
+        --expected-revision) EXPECTED_REVISION="$2"; shift 2 ;;
+        --pkg-dir)           PKG_DIR_ARG="$2"; shift 2 ;;
+        --keep)              KEEP=1; shift ;;
+        --only-clean)        ONLY_CLEAN=1; shift ;;
+        --diagnostics)       DIAGNOSTICS=1; shift ;;
+        *)                   usage ;;
     esac
 done
 
@@ -620,6 +726,21 @@ if [[ -z "${SOURCE_DIR}" ]]; then
     SOURCE_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 fi
 [[ -d "${SOURCE_DIR}" ]] || { trap - EXIT ERR; log_error "source dir '${SOURCE_DIR}' is not a directory"; exit 1; }
+
+# the candidate is identified before anything is built or changed. a checkout that cannot identify it leaves any kept
+# instance alone. goreleaser builds the working tree, so an untracked file is refused as a change is. a manual run of
+# pre-built packages without an expected revision has no candidate: it checks the deployment, but not which commit the
+# packages came from, and says so.
+if [[ -z "${EXPECTED_REVISION}" && -n "${PKG_DIR_ARG}" ]]; then
+    PROVENANCE_NOTE="manual run: candidate provenance not verified"
+    log_warn "${PROVENANCE_NOTE}: --pkg-dir without --expected-revision checks the deployment, but not which commit its packages were built from"
+    summary_line "**Candidate provenance not verified:** a manual run of pre-built packages without an expected revision."
+elif ! resolve_candidate "${SOURCE_DIR}" "${EXPECTED_REVISION}" normal; then
+    trap - EXIT ERR
+    log_fail "dangerous.linux.test: FAILED (the candidate could not be identified; nothing was changed)"
+    exit 1
+fi
+summary_line ""
 
 # ============================================================
 # Build packages with goreleaser (or use pre-built via --pkg-dir)
@@ -685,6 +806,177 @@ for BIN in nc curl jq; do
 done
 
 # ============================================================
+# Candidate provenance
+# ============================================================
+
+# the zrok2 packages the deployment installs, each of which must be the candidate's snapshot, and the services that
+# run the zrok2 binary
+ZROK2_PACKAGES=(zrok2 zrok2-controller zrok2-frontend zrok2-metrics-bridge)
+ZROK2_UNITS=(zrok2-controller.service zrok2-frontend.service zrok2-metrics-bridge.service)
+
+# a goreleaser snapshot version, '<version>~SNAPSHOT-<short commit>-<release>', and the commit it names
+SNAPSHOT_VERSION='~SNAPSHOT-([0-9a-f]{7,40})(-[0-9]+)?$'
+
+# check_candidate_debs: before anything is changed, fails unless the package directory holds exactly one .deb of each
+# zrok2 package, named for it in its control data, at a snapshot version naming the candidate. the installation
+# takes every matching file, so a second one would make what is installed uncertain.
+check_candidate_debs() {
+    local _pkg _name _version _commit _failed=0
+    local -a _debs
+    for _pkg in "${ZROK2_PACKAGES[@]}"; do
+        shopt -s nullglob
+        _debs=("${PKG_DIR}/${_pkg}_"*.deb)
+        shopt -u nullglob
+        if (( ${#_debs[@]} != 1 )); then
+            log_error "'${PKG_DIR}' holds ${#_debs[@]} .deb files of '${_pkg}', not one"
+            _failed=1
+            continue
+        fi
+        _name="$(dpkg-deb --field "${_debs[0]}" Package 2>/dev/null)" || _name=""
+        _version="$(dpkg-deb --field "${_debs[0]}" Version 2>/dev/null)" || _version=""
+        if [[ "${_name}" != "${_pkg}" ]]; then
+            log_error "'${_debs[0]##*/}' holds the package '${_name}', not '${_pkg}'"
+            _failed=1
+        elif [[ ! "${_version}" =~ ${SNAPSHOT_VERSION} ]]; then
+            log_error "'${_debs[0]##*/}' is at '${_version}', which is not a snapshot naming a commit"
+            _failed=1
+        else
+            _commit="${BASH_REMATCH[1]}"
+            if [[ "${CANDIDATE_REVISION}" != "${_commit}"* ]]; then
+                log_error "'${_debs[0]##*/}' is at '${_version}', built from '${_commit}', not the candidate '${CANDIDATE_SHORT}'"
+                _failed=1
+            else
+                log_info "'${_debs[0]##*/}' is '${_pkg}' at '${_version}', the candidate's"
+            fi
+        fi
+    done
+    return "${_failed}"
+}
+
+# verify_packages: fails unless every zrok2 package is installed, at a goreleaser snapshot version that names the
+# candidate's commit when there is a candidate, and dpkg --verify finds the installed zrok2 files unchanged. a version
+# alone does not show a package installed: dpkg keeps one for a package left unpacked or removed with its
+# configuration files.
+verify_packages() {
+    local _pkg _record _state _version _commit _verify _status=0 _failed=0
+    local _installed_state='^(install|hold) ok installed$'
+    for _pkg in "${ZROK2_PACKAGES[@]}"; do
+        _record="$(dpkg-query -W -f='${Status}|${Version}' "${_pkg}" 2>/dev/null)" || _record=""
+        _state="${_record%%|*}"
+        _version="${_record#*|}"
+        if [[ -z "${_record}" ]]; then
+            log_error "the package '${_pkg}' is not installed"
+            _failed=1
+        elif [[ ! "${_state}" =~ ${_installed_state} ]]; then
+            log_error "the package '${_pkg}' is '${_state}' at '${_version}', not installed"
+            _failed=1
+        elif [[ -z "${CANDIDATE_REVISION}" ]]; then
+            log_info "package '${_pkg}' is at '${_version}' (not checked against a candidate)"
+            summary_line "- package \`${_pkg}\`: \`${_version}\` (not checked against a candidate)"
+        elif [[ ! "${_version}" =~ ${SNAPSHOT_VERSION} ]]; then
+            log_error "the package '${_pkg}' is at '${_version}', which is not a snapshot naming a commit"
+            _failed=1
+        else
+            _commit="${BASH_REMATCH[1]}"
+            if [[ "${CANDIDATE_REVISION}" != "${_commit}"* ]]; then
+                log_error "the package '${_pkg}' is at '${_version}', built from '${_commit}', not the candidate '${CANDIDATE_SHORT}'"
+                _failed=1
+            else
+                log_info "package '${_pkg}' is at '${_version}'"
+                summary_line "- package \`${_pkg}\`: \`${_version}\`"
+            fi
+        fi
+    done
+    # dpkg --verify prints a line for each installed file that differs from the checksums dpkg recorded, and can exit 0
+    # when it does, so its output counts as well as its status. it finds nothing to report for a file without a
+    # recorded checksum, which verify_payload covers.
+    _verify="$(dpkg --verify zrok2 2>&1)" || _status=$?
+    if (( _status )) || [[ -n "${_verify}" ]]; then
+        log_error "the installed zrok2 files differ from the package's (dpkg --verify, exit ${_status}):"
+        redact_stream <<< "${_verify}" >&2
+        _failed=1
+    else
+        log_info "the installed zrok2 files match the package's (dpkg --verify)"
+    fi
+    return "${_failed}"
+}
+
+# verify_payload: fails unless the installed zrok2 binary has the SHA-256 of the one in the .deb it was installed
+# from, the package directory's one zrok2 .deb at the installed version. this needs no checksum dpkg recorded.
+verify_payload() {
+    local _version _deb _payload _installed _want _have
+    local -a _debs=()
+    _version="$(dpkg-query -W -f='${Version}' zrok2 2>/dev/null)" || _version=""
+    shopt -s nullglob
+    for _deb in "${PKG_DIR}"/zrok2_*.deb; do
+        if [[ -n "${_version}" && "$(dpkg-deb --field "${_deb}" Version 2>/dev/null)" == "${_version}" ]]; then
+            _debs+=("${_deb}")
+        fi
+    done
+    shopt -u nullglob
+    if (( ${#_debs[@]} != 1 )); then
+        log_error "'${PKG_DIR}' holds ${#_debs[@]} zrok2 .deb files at the installed version '${_version}', not one, so the installed binary cannot be compared with its package"
+        return 1
+    fi
+    make_temp _payload -d
+    if ! dpkg-deb --extract "${_debs[0]}" "${_payload}" >/dev/null 2>&1 || [[ ! -f "${_payload}/usr/bin/zrok2" ]]; then
+        log_error "could not extract usr/bin/zrok2 from '${_debs[0]##*/}'"
+        return 1
+    fi
+    _installed="$(readlink -f "${ZROK2_BIN}")"
+    _want="$(sha256sum "${_payload}/usr/bin/zrok2" | cut -d' ' -f1)"
+    _have="$(sha256sum "${_installed}" | cut -d' ' -f1)"
+    if [[ "${_have}" != "${_want}" ]]; then
+        log_error "the installed '${_installed}' has SHA-256 '${_have}', not that of the zrok2 in '${_debs[0]##*/}', '${_want}'"
+        return 1
+    fi
+    log_info "the installed '${_installed}' is the zrok2 in '${_debs[0]##*/}', SHA-256 '${_have}'"
+    summary_line "- installed \`${_installed}\` is the zrok2 in \`${_debs[0]##*/}\`, SHA-256 \`${_have}\`"
+}
+
+# verify_running_executables: fails unless the main process of each zrok2 service runs the installed zrok2 binary: its
+# executable is that path, neither replaced nor deleted since the process started, with the installed file's SHA-256
+verify_running_executables() {
+    local _installed _expected _unit _pid _exe _sum _failed=0
+    _installed="$(readlink -f "${ZROK2_BIN}")"
+    _expected="$(sha256sum "${_installed}" | cut -d' ' -f1)"
+    for _unit in "${ZROK2_UNITS[@]}"; do
+        _pid="$(systemctl show --property MainPID --value "${_unit}" 2>/dev/null)" || _pid=""
+        if [[ ! "${_pid}" =~ ^[1-9][0-9]*$ ]]; then
+            log_error "'${_unit}' has no main process, so what it runs is not shown"
+            _failed=1
+            continue
+        fi
+        _exe="$(sudo readlink "/proc/${_pid}/exe" 2>/dev/null)" || _exe=""
+        _sum="$(sudo sha256sum "/proc/${_pid}/exe" 2>/dev/null | cut -d' ' -f1)" || _sum=""
+        if [[ "${_exe}" != "${_installed}" ]]; then
+            log_error "'${_unit}' (pid ${_pid}) runs '${_exe:-an unreadable executable}', not the installed '${_installed}'"
+            _failed=1
+        elif [[ "${_sum}" != "${_expected}" ]]; then
+            log_error "'${_unit}' (pid ${_pid}) runs '${_exe}' with SHA-256 '${_sum:-unreadable}', not the installed file's '${_expected}'"
+            _failed=1
+        else
+            log_info "'${_unit}' (pid ${_pid}) runs '${_exe}', SHA-256 '${_sum}'"
+            summary_line "- \`${_unit}\` runs \`${_exe}\`, SHA-256 \`${_sum}\`"
+        fi
+    done
+    return "${_failed}"
+}
+
+# installed_identity: the build identity the installed zrok2 binary reports, the last line 'zrok2 version' prints
+installed_identity() {
+    "${ZROK2_BIN}" version 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' \
+        | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }'
+}
+
+# packages that are not the candidate's are refused before anything is changed, so that a kept instance survives
+if [[ -n "${CANDIDATE_REVISION}" ]] && ! check_candidate_debs; then
+    trap - EXIT ERR
+    log_fail "dangerous.linux.test: FAILED (the packages are not the candidate's; nothing was changed)"
+    exit 1
+fi
+
+# ============================================================
 # Test configuration
 # ============================================================
 
@@ -724,6 +1016,7 @@ ZITI_ENROLL_TOKEN_FILE="${_enroll_dir}/${ZITI_ROUTER_NAME}.jwt"
 
 export DEBIAN_FRONTEND=noninteractive
 warn_before_cleanup
+_setup_started=1
 cleanup
 # every service and journal line from here on belongs to this run, and each
 # credential its services receive is one the script generated and registered
@@ -958,6 +1251,28 @@ if [[ -n "${_version}" ]]; then
 else
     log_fail "zrok2 API versions endpoint returned empty"
     exit 1
+fi
+
+# ============================================================
+# Phase 7a: Verify the candidate's provenance
+# ============================================================
+log_section "Phase 7a: Verify the candidate's provenance"
+
+verify_packages
+verify_payload
+verify_running_executables
+for _pkg in openziti openziti-controller openziti-router; do
+    summary_line "- package \`${_pkg}\`: \`$(dpkg-query -W -f='${Version}' "${_pkg}" 2>/dev/null || echo 'not installed')\`"
+done
+if [[ -n "${CANDIDATE_REVISION}" ]]; then
+    check_identity "the installed zrok2 binary" "$(installed_identity)"
+    check_identity "the running controller" "${_version}"
+    log_pass "every zrok2 package and service is the candidate '${CANDIDATE_REVISION}'"
+else
+    _identity="$(installed_identity)"
+    log_info "the installed zrok2 binary reports '${_identity}' and the running controller '${_version}' (not checked against a candidate)"
+    summary_line "- the installed zrok2 binary: \`${_identity}\`; the running controller: \`${_version}\` (not checked against a candidate)"
+    log_warn "every zrok2 package and service is the installed one; ${PROVENANCE_NOTE}"
 fi
 
 # ============================================================

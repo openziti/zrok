@@ -1,0 +1,31 @@
+# The build context of Dockerfile.build is the repository root. BuildKit reads this file in place of a root
+# .dockerignore, so these paths never reach the builder.
+#
+# Credentials: the Compose instance's .env, which holds the instance's secrets, and any other environment file,
+# development configuration or key.
+**/.env
+**/.env.*
+etc/dev*
+**/*.pem
+**/*.key
+
+# Local build products and dependencies. The UIs are built inside the image from their sources and lockfiles; a local
+# node_modules or dist would replace them.
+**/node_modules
+ui/dist
+agent/agentUi/dist
+dist
+.npm
+**/.venv
+**/*-venv
+**/__pycache__
+**/*.db
+
+# Repository metadata and trees the zrok2 binary is not built from.
+.git
+.github
+docs
+website
+tests
+sdk/python
+sdk/nodejs

@@ -3,7 +3,8 @@
 # prints a new synthetic account token; FAKE_FAIL 'account' fails it for test@example.com, printing the password.
 # the controller's log carries every account's token and password from then on. 'enable' receives an account token,
 # which on a runner must already be registered for masking, and prints it. 'test endpoint' and
-# 'share public' run until stopped. FAKE_FAIL 'canary' and 'enable' fail those commands.
+# 'share public' run until stopped. FAKE_FAIL 'canary' and 'enable' fail those commands. 'version' reports the build
+# identity of the installed zrok2 package (fake_installed_identity).
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
@@ -11,9 +12,10 @@ fake_record "zrok2 ${1:-} ${2:-}"
 forever() { exec "$(command -pv sleep)" 60; }
 case "${1:-} ${2:-}" in
     "version "*)
-        # the banner the real CLI prints above its version, with a line that would act as a workflow command
-        printf '%s\n' '               _    ' ' _____ __ ___ | | __' '::warning::SYNTHCOMMAND in the version banner' \
-            'v2.0.0-fake' ;;
+        # the banner the real CLI prints above its version, with a line that would act as a workflow command, and the
+        # build identity of the installed package's binary
+        printf '%s\n' '               _    ' ' _____ __ ___ | | __' '::warning::SYNTHCOMMAND in the version banner' ''
+        printf '\033[1m%s\033[0m\n\n' "$(fake_installed_identity)" ;;
     "admin create")
         [[ "${3:-}" == "account" ]] || { echo "fake zrok2: unexpected '$*'" >&2; exit 99; }
         fake_consume create-account:admin-token "${ZROK2_ADMIN_TOKEN:-}"

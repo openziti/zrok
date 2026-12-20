@@ -1,3 +1,31 @@
 #!/usr/bin/env bash
-# stands in for dpkg-query in the deployment script tests: the Ziti packages are at the requested version
-echo "${FAKE_ZITI_DEB_VERSION:-2.0.0}"
+# stands in for dpkg-query in the deployment script tests: '-W -f=<format> <package>' fills '${Status}' and
+# '${Version}' in the format. a zrok2 package has the version the fake dpkg recorded, or none when it was not
+# installed; FAKE_PKG_STATUS, comma-separated <package>=<status>, leaves one 'unpacked' or with only its
+# 'config-files', and its version still reported, as dpkg does. the Ziti packages are installed at the requested
+# version.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+format='${Version}'
+for a in "$@"; do
+    [[ "${a}" == -f=* ]] && format="${a#-f=}"
+done
+pkg="${*: -1}"
+status="install ok installed"
+case "${pkg}" in
+    zrok2|zrok2-*)
+        if [[ ! -f "${FAKE_STATE}/installed/${pkg}" ]]; then
+            echo "dpkg-query: no packages found matching ${pkg}" >&2
+            exit 1
+        fi
+        version="$(cat "${FAKE_STATE}/installed/${pkg}")"
+        case ",${FAKE_PKG_STATUS:-}," in
+            *",${pkg}=unpacked,"*)     status="install ok unpacked" ;;
+            *",${pkg}=config-files,"*) status="deinstall ok config-files" ;;
+        esac ;;
+    *)
+        version="${FAKE_ZITI_DEB_VERSION:-2.0.0}" ;;
+esac
+out="${format//'${Status}'/${status}}"
+printf '%s' "${out//'${Version}'/${version}}"

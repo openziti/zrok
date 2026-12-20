@@ -1,0 +1,41 @@
+#!/usr/bin/env bash
+# stands in for dpkg-deb in the deployment script tests. the fake packages are text files named
+# '<name>_<version>_<arch>.deb'. '--field <deb> Package|Version' gives the name and version, or those on a 'package=' or
+# 'version=' line of the file. '--extract <deb> <dir>' writes a zrok2 package's binary to <dir>/usr/bin/zrok2: a copy
+# of the fake zrok2, which the tests install as the zrok2 binary, or under FAKE_FAIL 'payload-differs' other content,
+# as a package whose payload is not the installed file. it reads only the files it is given.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+deb="${2:-}"
+[[ -f "${deb}" ]] || { echo "dpkg-deb: error: failed to read archive '${deb}': No such file or directory" >&2; exit 2; }
+base="$(basename "${deb}" .deb)"
+name="$(sed -n 's/^package=//p' "${deb}")"
+name="${name:-${base%%_*}}"
+version="$(sed -n 's/^version=//p' "${deb}")"
+if [[ -z "${version}" ]]; then
+    version="${base#*_}"
+    version="${version%_*}"
+fi
+case "${1:-}" in
+    --field)
+        case "${3:-}" in
+            Package) echo "${name}" ;;
+            Version) echo "${version}" ;;
+            *)       echo "fake dpkg-deb: unexpected field '${3:-}'" >&2; exit 99 ;;
+        esac ;;
+    --extract)
+        [[ -d "${3:-}" ]] || { echo "dpkg-deb: error: no target directory" >&2; exit 2; }
+        if [[ "${name}" == zrok2 ]]; then
+            mkdir -p "$3/usr/bin"
+            if fake_fails payload-differs; then
+                printf 'a zrok2 of other content\n' > "$3/usr/bin/zrok2"
+            else
+                cp "$(dirname "$(readlink -f "$0")")/zrok2" "$3/usr/bin/zrok2"
+            fi
+        fi ;;
+    *)
+        echo "fake dpkg-deb: unexpected '$*'" >&2
+        echo "dpkg-deb $*" >> "${FAKE_STATE}/refused"
+        exit 99 ;;
+esac

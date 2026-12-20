@@ -1,0 +1,23 @@
+# Docker Compose overlay for the integration test's candidate image.
+# Merged by dangerous.docker.test.bash after compose.canary.yml, for 'up' and the canary's 'run' alone; not part of
+# the user-facing stack.
+#
+# The script builds one image from the commit under test and names it in ZROK2_CANDIDATE_IMAGE. Every zrok2 service
+# runs that image and never pulls one: without the variable Compose refuses the project, and without the image it
+# fails the service, rather than falling back to a published openziti/zrok2 image.
+
+x-candidate: &candidate
+  image: ${ZROK2_CANDIDATE_IMAGE:?set by dangerous.docker.test.bash to the candidate image it built}
+  pull_policy: never
+
+services:
+  zrok2-init:
+    <<: *candidate
+  zrok2-controller:
+    <<: *candidate
+  zrok2-frontend:
+    <<: *candidate
+  zrok2-metrics-bridge:
+    <<: *candidate
+  canary:
+    <<: *candidate

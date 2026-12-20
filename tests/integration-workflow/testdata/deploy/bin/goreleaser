@@ -1,9 +1,18 @@
 #!/usr/bin/env bash
-# stands in for goreleaser in the deployment script tests: it leaves an empty zrok2 package in dist
+# stands in for goreleaser in the deployment script tests: '--snapshot' leaves the zrok2 packages in dist, at the
+# snapshot version of the checkout's commit, as goreleaser names them; FAKE_GORELEASER_COMMIT names another commit, and
+# FAKE_FAIL 'goreleaser' fails the build
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
 fake_record "goreleaser $*"
 fake_command_line
+if fake_fails goreleaser; then
+    echo "release failed: build failed" >&2
+    exit 1
+fi
+commit="${FAKE_GORELEASER_COMMIT:-$(git rev-parse --short HEAD)}"
 mkdir -p dist
-: > dist/zrok2_2.0.0~fake_amd64.deb
+for pkg in zrok2 zrok2-controller zrok2-frontend zrok2-metrics-bridge zrok2-agent; do
+    printf 'identity=v0.0.0 [%s]\n' "${commit}" > "dist/${pkg}_0.0.0~SNAPSHOT-${commit}-1_amd64.deb"
+done
