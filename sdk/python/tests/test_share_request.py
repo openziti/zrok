@@ -5,7 +5,6 @@ import ast
 import importlib
 import json
 import logging
-import os
 import pathlib
 import runpy
 import sys
@@ -296,7 +295,7 @@ class TestProxyShareCreate:
         assert controller.shares[0]["nameSelections"] == [{"namespaceToken": "team", "name": ""}]
 
     def test_the_v2_environment_variable_wins_over_a_v1_default_frontend(self, root, controller, no_exit_handlers,
-                                                                          monkeypatch):
+                                                                         monkeypatch):
         root.cfg.DefaultFrontend = "my-custom-frontend"
         monkeypatch.setenv("ZROK2_DEFAULT_NAMESPACE", "other")
         proxy.ProxyShare.create(root=root, target=TARGET)

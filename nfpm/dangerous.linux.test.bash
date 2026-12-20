@@ -178,7 +178,9 @@ print_lines() {
     if [[ "${_text}" != *[$'\r\n']* ]]; then
         # shellcheck disable=SC2059
         printf "${_format}" "${_text}"
-        return
+        # explicit: bash 5.2 gives a bare return in a function a trap calls the status from before the trap, which
+        # would fail every message an ERR handler prints
+        return "$?"
     fi
     _text="${_text//$'\r\n'/$'\n'}"
     _text="${_text//$'\r'/$'\n'}"

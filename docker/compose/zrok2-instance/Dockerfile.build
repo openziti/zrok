@@ -11,7 +11,7 @@
 #
 # The binary reports 'v2.0.x [developer build]' unless ZROK2_VERSION names a
 # version; ZROK2_HASH names the commit beside it, as the integration test does:
-#   --build-arg ZROK2_VERSION=v0.0.0 --build-arg ZROK2_HASH="$(git rev-parse --short HEAD)"
+#   --build-arg ZROK2_VERSION=v2.0.0-ci --build-arg ZROK2_HASH="$(git rev-parse --short HEAD)"
 #
 # Dockerfile.build.dockerignore keeps the instance's .env, the UIs' local
 # node_modules and dist, and other files the build does not read out of the

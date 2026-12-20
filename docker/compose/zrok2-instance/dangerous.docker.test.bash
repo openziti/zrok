@@ -27,8 +27,9 @@
 # Provenance: the candidate is the source tree's commit, which must be the expected revision when one is given, with
 # no uncommitted change to a tracked file. The image is built once, from that commit's files alone (git
 # archive), so the instance's .env and other local files never reach the build; it reports the version
-# 'v0.0.0 [<short commit>]' and carries the commit in its org.opencontainers.image.revision label. Every zrok2
-# service, the one-shot zrok2-init and the canary included, runs that image through compose.candidate.yml, which
+# 'v2.0.0-ci [<short commit>]', which the controller's default compatibility patterns accept (the configuration
+# entrypoint-init.bash writes sets none), and carries the commit in its org.opencontainers.image.revision label. Every
+# zrok2 service, the one-shot zrok2-init and the canary included, runs that image through compose.candidate.yml, which
 # never pulls one, so a missing candidate fails the run instead of a published openziti/zrok2 image taking its place.
 # The script then checks the controller's reported version, the image every zrok2 container ran and its state (the
 # services running, zrok2-init and the canary exited with status 0), records the image IDs and registry digests of
@@ -143,7 +144,9 @@ print_lines() {
     if [[ "${_text}" != *[$'\r\n']* ]]; then
         # shellcheck disable=SC2059
         printf "${_format}" "${_text}"
-        return
+        # explicit: bash 5.2 gives a bare return in a function a trap calls the status from before the trap, which
+        # would fail every message an ERR handler prints
+        return "$?"
     fi
     _text="${_text//$'\r\n'/$'\n'}"
     _text="${_text//$'\r'/$'\n'}"
@@ -588,7 +591,7 @@ build_candidate() {
     log_info "building '${CANDIDATE_IMAGE}' from the files of '${CANDIDATE_REVISION}'"
     redacted docker build \
         --file "${_build_context}/docker/compose/zrok2-instance/Dockerfile.build" \
-        --build-arg ZROK2_VERSION=v0.0.0 \
+        --build-arg ZROK2_VERSION=v2.0.0-ci \
         --build-arg ZROK2_HASH="${CANDIDATE_SHORT}" \
         --label "org.opencontainers.image.revision=${CANDIDATE_REVISION}" \
         --tag "${CANDIDATE_IMAGE}" \

@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/michaelquigley/df/dd"
+	"github.com/openziti/zrok/v2/controller/config"
 )
 
 // the deployment scripts' credentials, as the fakes in testdata/deploy produce them. every one contains secretMarker,
@@ -767,7 +768,7 @@ func dockerProvenance(t *testing.T, r *deployRepo, res deployRun) {
 	t.Helper()
 	out := res.stdout + res.stderr
 	assertContains(t, out, "candidate revision '"+r.head+"'", "candidate image 'sha256:",
-		"the running controller reports 'v0.0.0 ["+r.short+"]', the candidate",
+		"the running controller reports 'v2.0.0-ci ["+r.short+"]', the candidate",
 		"every zrok2 container ran the candidate image 'sha256:")
 	for _, svc := range zrok2Services {
 		assertContains(t, out, "("+svc+", ")
@@ -789,7 +790,7 @@ func dockerProvenance(t *testing.T, r *deployRepo, res deployRun) {
 	}
 	summary := r.summaryText(t)
 	assertContains(t, summary, "- candidate revision: `"+r.head+"`", "- candidate image: `localhost/zrok2-candidate:"+r.head+"`",
-		"- the running controller: `v0.0.0 ["+r.short+"]`", "| `zrok2-instance-canary-candidate` | canary | exited (0) |",
+		"- the running controller: `v2.0.0-ci ["+r.short+"]`", "| `zrok2-instance-canary-candidate` | canary | exited (0) |",
 		"| `zrok2-instance-zrok2-init-1` | zrok2-init | exited (0) |", "| postgresql | running | `postgres:16-alpine` | `sha256:",
 		"postgres@sha256:")
 	if strings.Contains(summary, "not established") {
@@ -2181,6 +2182,65 @@ func TestDockerfileBuildProvenance(t *testing.T) {
 			t.Errorf("Dockerfile.build.dockerignore re-includes '%s'", p)
 		}
 	}
+}
+
+// the docker candidate's version is one the instance's own controller accepts. its clients, zrok2-init's among them,
+// send their build identity, as build.String prints it, and the controller accepts a client whose version matches
+// any of its compatibility patterns (clientVersionCheckHandler). the instance's controller configuration is the one
+// entrypoint-init.bash writes, loaded here as the controller loads it, so its patterns are the controller's defaults
+// unless that file comes to set its own.
+func TestDockerCandidateVersionIsAccepted(t *testing.T) {
+	instance := filepath.Join(repoRoot(t), "docker", "compose", "zrok2-instance")
+	read := func(name string) string {
+		data, err := os.ReadFile(filepath.Join(instance, name))
+		if err != nil {
+			t.Fatal(err)
+		}
+		return string(data)
+	}
+	versions := regexp.MustCompile(`--build-arg ZROK2_VERSION=(\S+) \\\n`).FindAllStringSubmatch(read(filepath.Base(dockerScript)), -1)
+	if len(versions) != 1 {
+		t.Fatalf("%s passes ZROK2_VERSION %d times, want once", dockerScript, len(versions))
+	}
+	identity := versions[0][1] + " [0123456]"
+
+	// the controller configuration's heredocs, the metrics sections the instance enables included
+	init := read("entrypoint-init.bash")
+	heredoc := func(start, end string) string {
+		i := strings.Index(init, start+"\n")
+		if i < 0 {
+			t.Fatalf("entrypoint-init.bash has no '%s'", start)
+		}
+		body := init[i+len(start)+1:]
+		j := strings.Index(body, "\n"+end+"\n")
+		if j < 0 {
+			t.Fatalf("entrypoint-init.bash does not end '%s'", start)
+		}
+		return body[:j+1]
+	}
+	written := heredoc(`cat > "$CTRL_CONFIG" <<CTRLEOF`, "CTRLEOF") + heredoc(`cat >> "$CTRL_CONFIG" <<METRICSEOF`, "METRICSEOF")
+	written = os.Expand(written, func(name string) string {
+		if name == "ZROK2_PORT" {
+			return "18080"
+		}
+		return "synthetic-" + strings.ToLower(name)
+	})
+	path := filepath.Join(t.TempDir(), "ctrl.yaml")
+	writeFile(t, path, written, 0o600)
+	cfg, err := config.LoadConfig(path)
+	if err != nil {
+		t.Fatalf("the controller cannot load the configuration entrypoint-init.bash writes: %s", oneLine(err.Error()))
+	}
+	if cfg.Compatibility == nil || len(cfg.Compatibility.GetCompiledPatterns()) == 0 {
+		t.Fatalf("the configuration entrypoint-init.bash writes leaves the controller no compatibility patterns")
+	}
+	for _, pattern := range cfg.Compatibility.GetCompiledPatterns() {
+		if pattern.MatchString(identity) {
+			return
+		}
+	}
+	t.Errorf("the docker instance's controller rejects the candidate's version '%s': it matches none of '%s'",
+		identity, strings.Join(cfg.Compatibility.VersionPatterns, "', '"))
 }
 
 // the two scripts identify the candidate with the same code
