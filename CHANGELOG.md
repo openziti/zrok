@@ -2,6 +2,8 @@
 
 ## Unreleased
 
+FIX: Removing an account's access grant from a private share did not end the accesses that account already held, so it could keep reaching the share until those accesses were deleted by hand. Removing a grant now also deletes the account's existing private access frontends for that share, along with their dial policies. The share owner's own accesses are never removed.
+
 ## v2.0.12
 
 CHANGE: **`zrok2 admin delete namespace` now refuses, naming the shares, while any share is running on a name in the namespace**, and when it succeeds it also releases the namespace's names, access grants and frontend mappings. Before, it removed only the namespace: shares on it were left running, its names stayed counted against their owners where nobody could see or delete them, and a frontend whose default namespace had been deleted could not be given a new default. End the running shares with `zrok2 admin delete share` first.
