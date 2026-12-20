@@ -77,12 +77,15 @@ fake_leak() {
     printf 'enrolling with eyJSYNTHSECRETjwt.eyJzdWIiOiJyb3V0ZXIifQ.c2lnbmF0dXJl\n'
 }
 
-# a harmless log line that would act as a workflow command if the scripts showed it unprefixed. every source whose
-# output the scripts show prints it: diagnostics (a journal, a container's log, a broker's queue listing) and the
-# commands they run (the bootstraps, the canary, account creation, the named share and the others), so that output
-# reaching the log unprefixed shows.
+# harmless log lines that would act as workflow commands if the scripts showed them as they are: one at the start of a
+# line, one after a carriage return, where a runner starts a new line, in a CRLF line, and one in the legacy form,
+# which a runner finds anywhere in a line. every source whose output the scripts show prints them: diagnostics (a
+# journal, a container's log, a broker's queue listing) and the commands they run (the bootstraps, the canary,
+# account creation, the named share and the others), so that output reaching the log unprefixed or undefused shows.
 fake_command_line() {
     printf '::warning::SYNTHCOMMAND a log line acting as a workflow command\n'
+    printf 'progress 50%%\r::warning::SYNTHCOMMAND after a carriage return\r\n'
+    printf 'a legacy ##[warning]SYNTHCOMMAND inside a line\n'
 }
 
 # reads KEY=value lines from an env file without running it

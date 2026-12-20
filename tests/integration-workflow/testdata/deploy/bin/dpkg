@@ -4,4 +4,7 @@ set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
 fake_record "dpkg $*"
+# dpkg's progress, which ends each step with a carriage return only, and a last line without a line break
+printf '(Reading database ... \r(Reading database ... 5%%\r(Reading database ... 100%%\r(Reading database ... 12 files and directories currently installed.)\n'
 fake_command_line
+printf 'Purging configuration files ...\r::warning::SYNTHCOMMAND on an unterminated last line'

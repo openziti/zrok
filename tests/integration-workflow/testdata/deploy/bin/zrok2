@@ -11,7 +11,9 @@ fake_record "zrok2 ${1:-} ${2:-}"
 forever() { exec "$(command -pv sleep)" 60; }
 case "${1:-} ${2:-}" in
     "version "*)
-        echo "v2.0.0-fake" ;;
+        # the banner the real CLI prints above its version, with a line that would act as a workflow command
+        printf '%s\n' '               _    ' ' _____ __ ___ | | __' '::warning::SYNTHCOMMAND in the version banner' \
+            'v2.0.0-fake' ;;
     "admin create")
         [[ "${3:-}" == "account" ]] || { echo "fake zrok2: unexpected '$*'" >&2; exit 99; }
         fake_consume create-account:admin-token "${ZROK2_ADMIN_TOKEN:-}"

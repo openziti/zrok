@@ -152,7 +152,7 @@ func TestExamplesHarness(t *testing.T) {
 			assertContains(t, res.output, "----- "+name+": ")
 			for _, line := range strings.Split(r.requests(t), "\n") {
 				if strings.HasPrefix(line, name+" ") {
-					t.Errorf("the harness sent a request for a refused endpoint: %s", line)
+					t.Errorf("the harness sent a request for a refused endpoint: '%s'", oneLine(line))
 				}
 			}
 		}
@@ -243,7 +243,7 @@ func TestExamplesHarness(t *testing.T) {
 			}
 			res := r.run(t, c.vars)
 			if (res.status == 0) != c.pass {
-				t.Fatalf("status %d, want pass=%v:\n%s", res.status, c.pass, res.output)
+				t.Fatalf("status %d, want pass=%v", res.status, c.pass)
 			}
 			assertContains(t, res.output, c.wants...)
 			if !c.pass {
@@ -253,7 +253,7 @@ func TestExamplesHarness(t *testing.T) {
 				c.check(t, r, res)
 			}
 			if left := r.leftovers(t); !c.keeps && len(left) > 0 {
-				t.Errorf("the harness left '%s' in its temporary directory", strings.Join(left, "', '"))
+				t.Errorf("the harness left '%s' in its temporary directory", oneLine(strings.Join(left, "', '")))
 			}
 		})
 	}

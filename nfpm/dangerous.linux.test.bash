@@ -138,18 +138,57 @@ redact() {
     _redacted="${_text}"
 }
 
-# redact_stream: copies its input with every line redacted and prefixed, so that no line a command prints can act as
-# a workflow command. it fails at the first line it cannot write. under 'redacted --registering', a line that is
-# exactly a mask command registers its value, in this shell, instead of being copied.
+# print_lines <format> <text>: prints text so that no line of it can act as a workflow command. a runner ends a line
+# at a line feed, a carriage return or both, and takes a line beginning '::', after blanks, or holding '##[' anywhere
+# as a command; so the text's line breaks become line feeds, one at its end dropped, its first line is printed with
+# the format, whose one %s is followed by a line break, every further line is prefixed '    | ', and '##[' becomes
+# '##[\', which names no command. the format must begin with a printable character or a line break. it fails at the
+# first line it cannot write.
+print_lines() {
+    local _format="$1" _text="$2" _lines _i _command='##[' _inert='##[\'
+    _text="${_text//"${_command}"/"${_inert}"}"
+    if [[ "${_text}" != *[$'\r\n']* ]]; then
+        # shellcheck disable=SC2059
+        printf "${_format}" "${_text}"
+        return
+    fi
+    _text="${_text//$'\r\n'/$'\n'}"
+    _text="${_text//$'\r'/$'\n'}"
+    mapfile -t _lines <<< "${_text%$'\n'}"
+    # shellcheck disable=SC2059
+    printf "${_format}" "${_lines[0]}" || return
+    for (( _i = 1; _i < ${#_lines[@]}; _i++ )); do
+        printf '    | %s\n' "${_lines[_i]}" || return
+    done
+}
+
+# redact_stream: copies its input with every line redacted and printed by print_lines, prefixed, so that no line a
+# command prints can act as a workflow command, whether it ends at a line feed, a carriage return or neither. it fails
+# at the first line it cannot write. under 'redacted --registering', a line, or a part of one between carriage
+# returns, that is exactly a mask command registers its value, in this shell, instead of being copied.
 redact_stream() {
-    local _line
+    local _line _rest _part _kept
     while IFS= read -r _line || [[ -n "${_line}" ]]; do
-        if (( ${_registering:-0} )) && [[ "${_line}" == ::add-mask::?* ]]; then
-            register_secret "${_line#::add-mask::}"
-            continue
+        _line="${_line%$'\r'}"
+        if (( ${_registering:-0} )) && [[ "${_line}" == *::add-mask::?* ]]; then
+            _rest="${_line}"
+            _kept=()
+            while :; do
+                _part="${_rest%%$'\r'*}"
+                if [[ "${_part}" == ::add-mask::?* ]]; then
+                    register_secret "${_part#::add-mask::}"
+                else
+                    _kept+=("${_part}")
+                fi
+                [[ "${_rest}" == *$'\r'* ]] || break
+                _rest="${_rest#*$'\r'}"
+            done
+            (( ${#_kept[@]} )) || continue
+            printf -v _line '%s\r' "${_kept[@]}"
+            _line="${_line%$'\r'}"
         fi
         redact "${_line}"
-        printf '    | %s\n' "${_redacted}" || return
+        print_lines '    | %s\n' "${_redacted}" || return
     done
 }
 
@@ -212,11 +251,11 @@ collect_config_secrets() {
 # Logging
 # ============================================================
 
-log_section() { redact "$1"; printf '\n\033[1;36m=== %s ===\033[0m\n\n' "${_redacted}" >&2; }
-log_info()    { redact "$1"; printf '\033[34mINFO:\033[0m %s\n' "${_redacted}" >&2; }
-log_error()   { redact "$1"; printf '\033[31mERROR:\033[0m %s\n' "${_redacted}" >&2; }
-log_pass()    { redact "$1"; printf '\033[32mPASS:\033[0m %s\n' "${_redacted}" >&2; }
-log_fail()    { redact "$1"; printf '\033[31mFAIL:\033[0m %s\n' "${_redacted}" >&2; }
+log_section() { redact "$1"; print_lines '\n\033[1;36m=== %s ===\033[0m\n\n' "${_redacted}" >&2; }
+log_info()    { redact "$1"; print_lines '\033[34mINFO:\033[0m %s\n' "${_redacted}" >&2; }
+log_error()   { redact "$1"; print_lines '\033[31mERROR:\033[0m %s\n' "${_redacted}" >&2; }
+log_pass()    { redact "$1"; print_lines '\033[32mPASS:\033[0m %s\n' "${_redacted}" >&2; }
+log_fail()    { redact "$1"; print_lines '\033[31mFAIL:\033[0m %s\n' "${_redacted}" >&2; }
 
 # ============================================================
 # Utilities

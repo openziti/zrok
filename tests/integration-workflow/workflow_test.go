@@ -166,7 +166,7 @@ func (r *workflowRepo) runStep(t *testing.T, s workflowStep, overrides map[strin
 		}
 		sv = strings.ReplaceAll(sv, "${{ runner.temp }}", r.runnerTemp)
 		if strings.Contains(sv, "${{") {
-			t.Fatalf("step '%s' env '%s' has an expression this test does not model: %s", s.Name, k, sv)
+			t.Fatalf("step '%s' env '%s' has an expression this test does not model: '%s'", s.Name, k, oneLine(sv))
 		}
 		vars[k] = sv
 	}
@@ -195,16 +195,18 @@ func (r *workflowRepo) runStep(t *testing.T, s workflowStep, overrides map[strin
 	return res
 }
 
-// runnerView returns the output as a runner shows it: each '::add-mask::' line is consumed and its value hidden
-// from every later line. it also returns the registered values. outside a runner, a mask line fails the test.
+// runnerView returns the output as a runner shows it, in the lines runnerLines splits: each '::add-mask::' line is
+// consumed and its value hidden from every later line. it also returns the registered values. outside a runner, a
+// mask line fails the test. the steps' other workflow commands, such as their '::error::' lines, are the workflow's
+// own and stay in the view.
 func runnerView(t *testing.T, output string, runner bool) (string, []string) {
 	t.Helper()
 	var masks []string
 	var b strings.Builder
-	for _, line := range strings.SplitAfter(output, "\n") {
-		if v, ok := strings.CutPrefix(strings.TrimSuffix(line, "\n"), "::add-mask::"); ok {
+	for i, line := range runnerLines(output) {
+		if v, ok := strings.CutPrefix(line, "::add-mask::"); ok {
 			if !runner {
-				t.Errorf("the step registered a mask, and so printed the value, outside a runner")
+				t.Errorf("output line %d registers a mask, and so prints the value, outside a runner", i+1)
 			}
 			masks = append(masks, v)
 			continue
@@ -212,7 +214,7 @@ func runnerView(t *testing.T, output string, runner bool) (string, []string) {
 		for _, m := range masks {
 			line = strings.ReplaceAll(line, m, "***")
 		}
-		b.WriteString(line)
+		b.WriteString(line + "\n")
 	}
 	return b.String(), masks
 }
@@ -293,7 +295,7 @@ func runCases(t *testing.T, step workflowStep, modeVar string, cases []stepCase,
 			}
 			res := r.runStep(t, step, overrides)
 			if (res.status == 0) != c.pass {
-				t.Fatalf("status %d, want pass=%v:\n%s", res.status, c.pass, res.output)
+				t.Fatalf("status %d, want pass=%v", res.status, c.pass)
 			}
 			assertContains(t, res.output, c.wants...)
 			if c.runner && !slices.Contains(res.masks, syntheticAdminToken) {
@@ -327,7 +329,7 @@ func TestPythonIntegrationStep(t *testing.T) {
 			t.Errorf("pytest received the instance's other secrets")
 		}
 		if !strings.Contains(got["args"], "--junitxml="+filepath.Join(r.runnerTemp, "python-integration.xml")) {
-			t.Errorf("pytest did not write junit results to the runner's temp directory: %s", got["args"])
+			t.Errorf("pytest did not write junit results to the runner's temp directory: '%s'", oneLine(got["args"]))
 		}
 	}
 	runCases(t, step, "FAKE_PYTEST", []stepCase{
@@ -371,11 +373,11 @@ func TestPythonExamplesStep(t *testing.T) {
 			t.Errorf("the harness received the instance's other secrets")
 		}
 		if got["endpoint"] != "http://localhost:18080" {
-			t.Errorf("the harness received endpoint '%s'", got["endpoint"])
+			t.Errorf("the harness received endpoint '%s'", oneLine(got["endpoint"]))
 		}
 		// the compose instance's public frontend serves http on 8080
 		if got["frontend"] != "http://:8080" {
-			t.Errorf("the harness received frontend scheme and port '%s'", got["frontend"])
+			t.Errorf("the harness received frontend scheme and port '%s'", oneLine(got["frontend"]))
 		}
 	}
 	runCases(t, step, "", []stepCase{
@@ -402,7 +404,7 @@ func TestGoIntegrationStep(t *testing.T) {
 		}
 		for _, arg := range []string{"test", "./sdk/golang/sdk/...", "-run Integration", "-json"} {
 			if !strings.Contains(got["args"], arg) {
-				t.Errorf("go was run without '%s': %s", arg, got["args"])
+				t.Errorf("go was run without '%s': '%s'", arg, oneLine(got["args"]))
 			}
 		}
 	}
@@ -453,7 +455,7 @@ func TestWorkflowStepScriptsParse(t *testing.T) {
 			script := filepath.Join(t.TempDir(), "step.sh")
 			writeFile(t, script, s.Run, 0o644)
 			if res := run(t, t.TempDir(), []string{"PATH=/usr/bin:/bin"}, 10*time.Second, "bash", "-n", script); res.status != 0 {
-				t.Errorf("job '%s' step '%s' does not parse:\n%s", job, s.Name, res.output)
+				t.Errorf("job '%s' step '%s' does not parse", job, s.Name)
 			}
 		}
 	}

@@ -10,6 +10,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"regexp"
 	"slices"
 	"sort"
 	"strings"
@@ -279,7 +280,7 @@ func (r *deployRepo) writeCanary(t *testing.T, path string) {
 	for k, v := range canary.Environment {
 		sv, ok := v.(string)
 		if !ok || strings.ContainsAny(sv, "\"`\\\n") {
-			t.Fatalf("canary environment '%s' is not a value this test models: %v", k, v)
+			t.Fatalf("canary environment '%s' is not a value this test models: '%s'", k, oneLine(fmt.Sprint(v)))
 		}
 		lines = append(lines, k+"="+sv)
 	}
@@ -350,24 +351,26 @@ func (r *deployRepo) run(t *testing.T, opts deployOpts, name string, args ...str
 	}
 	status, finished, err := r.fakes.start(t, r.dir, env, 90*time.Second, stdout, stderr, name, args...)
 	if err != nil {
-		t.Fatalf("not running '%s', which could reach the host: %v", name, err)
+		t.Fatalf("not running '%s', which could reach the host: %s", name, oneLine(err.Error()))
 	}
 	so, _ := os.ReadFile(stdoutPath)
 	se, _ := os.ReadFile(stderrPath)
 	res := deployRun{status: status, stdout: string(so), stderr: string(se)}
-	t.Logf("'%s %s' exited with status %d\n--- stdout\n%s\n--- stderr\n%s", name, strings.Join(args, " "), status, res.stdout, res.stderr)
+	command := oneLine(strings.Join(append([]string{name}, args...), " "))
+	logOnFailure(t, fmt.Sprintf("'%s' exited with status %d; its standard output", command, status), res.stdout)
+	logOnFailure(t, fmt.Sprintf("'%s'; its standard error", command), res.stderr)
 	if !finished {
-		t.Fatalf("'%s' did not finish in time", name)
+		t.Fatalf("'%s' did not finish in time", command)
 	}
 	res.registered = checkDeployOutput(t, res.stdout, res.stderr, opts.runner, opts.masked)
 	if summary, err := os.ReadFile(r.summary); err == nil && strings.Contains(string(summary), secretMarker) {
-		t.Errorf("the step summary shows a credential:\n%s", summary)
+		t.Errorf("the step summary shows a credential")
 	}
 	if refused, err := os.ReadFile(filepath.Join(r.state, "refused")); err == nil {
-		t.Errorf("a fake refused commands the test does not model:\n%s", refused)
+		t.Errorf("a fake refused commands the test does not model:\n%s", inert(string(refused)))
 	}
 	if unregistered, err := os.ReadFile(filepath.Join(r.state, "unregistered")); err == nil {
-		t.Errorf("credentials reached a consumer before they were registered for masking:\n%s", unregistered)
+		t.Errorf("credentials reached a consumer before they were registered for masking:\n%s", inert(string(unregistered)))
 	}
 	if strings.Contains(res.stdout+res.stderr, "earlier instance") {
 		t.Errorf("the output shows a journal line of an earlier instance")
@@ -381,34 +384,34 @@ func (r *deployRepo) run(t *testing.T, opts deployOpts, name string, args ...str
 	}
 	for _, e := range entries {
 		if e.Name() != "runner-temp" {
-			t.Errorf("'%s' left '%s' in its temporary directory", name, e.Name())
+			t.Errorf("'%s' left '%s' in its temporary directory", name, oneLine(e.Name()))
 		}
 	}
 	return res
 }
 
-// checkDeployOutput fails the test where a synthetic credential is printed. on standard output it reads the lines
-// as a runner does: a '::add-mask::' line registers its value and is not shown, and a line still showing a
-// credential after the masks registered so far is a credential printed before its registration, or never
-// registered. independently of masking, no line other than a mask command may contain a credential at all, on
-// either stream. a mask command on standard error, which the runner might show, or outside a runner, where it
-// prints the value, fails the test, as does a line that would act as a workflow command. it returns the values
-// registered.
+// checkDeployOutput fails the test where a synthetic credential is printed. it reads both streams as a runner reads
+// them, in the lines runnerLines splits. on standard output a mask command registers its value and is not shown, and
+// a line still showing a credential after the masks registered so far is a credential printed before its
+// registration, or never registered. independently of masking, no line other than a mask command may contain a
+// credential at all, on either stream. a mask command on standard error, which the runner might show, or outside a
+// runner, where it prints the value, fails the test, as does any other line a runner would act on. messages name the
+// line by number and never show a credential. it returns the values registered.
 func checkDeployOutput(t *testing.T, stdout, stderr string, runner bool, prior []string) []string {
 	t.Helper()
 	masks := slices.Clone(prior)
 	var registered []string
-	for _, line := range strings.Split(stdout, "\n") {
-		if v, ok := strings.CutPrefix(line, "::add-mask::"); ok {
+	for i, line := range runnerLines(stdout) {
+		if command := runnerCommand(line); command == "add-mask" && strings.HasPrefix(line, "::add-mask::") {
 			if !runner {
-				t.Errorf("registered a mask outside a runner, which prints the value")
+				t.Errorf("standard output line %d registers a mask outside a runner, which prints the value", i+1)
 			}
+			v := strings.TrimPrefix(line, "::add-mask::")
 			masks = append(masks, v)
 			registered = append(registered, v)
 			continue
-		}
-		if strings.HasPrefix(line, workflowCommand) {
-			t.Errorf("standard output carries a log line that acts as a workflow command: %s", line)
+		} else if command != "" {
+			t.Errorf("standard output line %d acts as the workflow command '%s': '%s'", i+1, command, oneLine(line))
 		}
 		if !strings.Contains(line, secretMarker) {
 			continue
@@ -418,20 +421,19 @@ func checkDeployOutput(t *testing.T, stdout, stderr string, runner bool, prior [
 			shown = strings.ReplaceAll(shown, m, "***")
 		}
 		if runner && strings.Contains(shown, secretMarker) {
-			t.Errorf("the runner shows a credential, printed before it was registered or never registered: %s", line)
+			t.Errorf("the runner shows a credential on standard output line %d, printed before it was registered or never registered", i+1)
 		} else {
-			t.Errorf("standard output prints a credential, which only the runner's masking would hide: %s", line)
+			t.Errorf("standard output line %d prints a credential, which only the runner's masking would hide", i+1)
 		}
 	}
-	for _, line := range strings.Split(stderr, "\n") {
-		if strings.HasPrefix(line, "::add-mask::") {
-			t.Errorf("registered a mask on standard error: %s", line)
-		}
-		if strings.HasPrefix(line, workflowCommand) {
-			t.Errorf("standard error carries a log line that acts as a workflow command: %s", line)
+	for i, line := range runnerLines(stderr) {
+		if command := runnerCommand(line); command == "add-mask" {
+			t.Errorf("standard error line %d registers a mask", i+1)
+		} else if command != "" {
+			t.Errorf("standard error line %d acts as the workflow command '%s': '%s'", i+1, command, oneLine(line))
 		}
 		if strings.Contains(line, secretMarker) {
-			t.Errorf("standard error prints a credential: %s", line)
+			t.Errorf("standard error line %d prints a credential", i+1)
 		}
 	}
 	return registered
@@ -479,7 +481,7 @@ func wantRegistered(t *testing.T, res deployRun, values ...string) {
 	t.Helper()
 	for _, v := range values {
 		if !slices.Contains(res.registered, v) {
-			t.Errorf("'%s' was not registered for masking", v)
+			t.Errorf("'%s' was not registered for masking", oneLine(v))
 		}
 	}
 }
@@ -512,7 +514,7 @@ func runDeployCases(t *testing.T, script string, cases []deployCase) {
 			assertContains(t, res.stdout+res.stderr, c.wants...)
 			for _, reject := range c.rejects {
 				if strings.Contains(res.stdout+res.stderr, reject) {
-					t.Errorf("output has '%s'", reject)
+					t.Errorf("output has '%s'", oneLine(reject))
 				}
 			}
 			if c.check != nil {
@@ -616,7 +618,7 @@ func TestDockerDeploymentScript(t *testing.T) {
 		{name: "only clean", args: []string{"--only-clean"}, pass: true, wants: []string{"clean complete"},
 			check: func(t *testing.T, r *deployRepo, res deployRun) {
 				if strings.Contains(r.calls(t), "compose -f") || strings.Count(r.calls(t), dockerDown) != 1 {
-					t.Errorf("--only-clean did more than tear down:\n%s", r.calls(t))
+					t.Errorf("--only-clean did more than tear down:\n%s", inert(r.calls(t)))
 				}
 			}},
 		{name: "stack fails to start", fail: "compose-up",
@@ -778,7 +780,7 @@ func TestLinuxDeploymentScript(t *testing.T) {
 		{name: "only clean", args: []string{"--only-clean"}, pass: true, wants: []string{"cleanup complete"},
 			check: func(t *testing.T, r *deployRepo, res deployRun) {
 				if strings.Count(r.calls(t), linuxPurge) != 1 || strings.Contains(r.calls(t), "ziti ") {
-					t.Errorf("--only-clean did more than clean up:\n%s", r.calls(t))
+					t.Errorf("--only-clean did more than clean up:\n%s", inert(r.calls(t)))
 				}
 			}},
 		{name: "ziti login retried", args: pkg, runner: true, pass: true, vars: map[string]string{"FAKE_ZITI_LOGIN_FAILURES": "2"},
@@ -898,7 +900,7 @@ func (r *deployRepo) runJobStep(t *testing.T, s workflowStep, opts deployOpts, o
 		}
 		v = strings.ReplaceAll(v, "${{ runner.temp }}", runnerTemp)
 		if strings.Contains(v, "${{") {
-			t.Fatalf("step '%s' has an expression this test does not model: %s", s.Name, v)
+			t.Fatalf("step '%s' has an expression this test does not model: '%s'", s.Name, oneLine(v))
 		}
 		return v
 	}
@@ -995,7 +997,7 @@ func TestDockerComposeJob(t *testing.T) {
 		assertContains(t, res.stderr, dockerWithheld...)
 		for _, reject := range dockerWithheldRejects {
 			if strings.Contains(res.stdout+res.stderr, reject) {
-				t.Errorf("the diagnostics step printed '%s'", reject)
+				t.Errorf("the diagnostics step printed '%s'", oneLine(reject))
 			}
 		}
 		if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
@@ -1067,7 +1069,7 @@ func TestLinuxDeployJob(t *testing.T) {
 			assertContains(t, res.stderr, c.wants...)
 			for _, reject := range c.rejects {
 				if strings.Contains(res.stdout+res.stderr, reject) {
-					t.Errorf("the diagnostics step printed '%s'", reject)
+					t.Errorf("the diagnostics step printed '%s'", oneLine(reject))
 				}
 			}
 			if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
@@ -1091,6 +1093,36 @@ func credentialBlock(t *testing.T) string {
 	}
 	return s[i:j]
 }
+
+// withoutMasks returns output without the mask commands register_secret prints on a runner, and otherwise as it is:
+// it splits at line feeds alone, so that a carriage return left in the output still fails a comparison
+func withoutMasks(output string) string {
+	var kept strings.Builder
+	for _, line := range strings.SplitAfter(output, "\n") {
+		if !strings.HasPrefix(line, "::add-mask::") {
+			kept.WriteString(line)
+		}
+	}
+	return kept.String()
+}
+
+// logHelpers returns the names of a deployment script's log helpers, in order, and their definitions
+func logHelpers(t *testing.T, script string) ([]string, string) {
+	t.Helper()
+	data, err := os.ReadFile(filepath.Join(repoRoot(t), script))
+	if err != nil {
+		t.Fatal(err)
+	}
+	var names []string
+	var definitions strings.Builder
+	for _, m := range logHelper.FindAllStringSubmatch(string(data), -1) {
+		names = append(names, m[1])
+		definitions.WriteString(m[0] + "\n")
+	}
+	return names, definitions.String()
+}
+
+var logHelper = regexp.MustCompile(`(?m)^(log_[a-z]+)\(\) *\{.*\}$`)
 
 // the shared credential handling, run on its own: every line a command prints is redacted and prefixed; only
 // 'redacted --registering' takes a mask command, which registers its value in place of being shown; and output that
@@ -1121,11 +1153,13 @@ func TestDeploymentRedaction(t *testing.T) {
 		}
 		program := "set -o errexit -o nounset -o pipefail\nsource " + block + "\n" + script
 		status, finished := execute(t, dir, env, 30*time.Second, stdout, stderr, "bash", "-c", program)
+		so, _ := os.ReadFile(outPath)
+		se, _ := os.ReadFile(errPath)
+		logOnFailure(t, "the test program's standard output", string(so))
+		logOnFailure(t, "the test program's standard error", string(se))
 		if !finished || status != 0 {
 			t.Fatalf("the test program exited with status %d", status)
 		}
-		so, _ := os.ReadFile(outPath)
-		se, _ := os.ReadFile(errPath)
 		return string(so), string(se)
 	}
 	// a command printing a known credential, a would-be workflow command and a mask command, and failing
@@ -1143,8 +1177,9 @@ echo "status $s" >&2`
 	})
 
 	// as the canary hands its token over: the value is registered once, by the script, and on a runner masked; a
-	// mask command anywhere but at the start of a line is shown as any other. the script itself keeps the value, so
-	// that everything it shows later, such as a service's log, is redacted with it, on a runner or not.
+	// mask command anywhere but at the start of a line, or of a part after a carriage return, is shown as any other.
+	// the script itself keeps the value, so that everything it shows later, such as a service's log, is redacted with
+	// it, on a runner or not.
 	const handover = `redacted --registering bash -c 'echo "::add-mask::SYNTHSECRET-handed"; echo "enabling SYNTHSECRET-handed"; echo " ::add-mask::indented"'
 redacted bash -c 'echo "a later log line with SYNTHSECRET-handed"'
 redact "later SYNTHSECRET-handed"; echo "${_redacted}" >&2`
@@ -1152,7 +1187,7 @@ redact "later SYNTHSECRET-handed"; echo "${_redacted}" >&2`
 		stdout, stderr := run(t, true, nil, handover)
 		registered := checkDeployOutput(t, stdout, stderr, true, nil)
 		if !slices.Equal(registered, []string{"SYNTHSECRET-handed"}) {
-			t.Errorf("registered %v, want the handed-over credential once", registered)
+			t.Errorf("registered %d values, want the handed-over credential once", len(registered))
 		}
 		assertContains(t, stdout, "    | enabling [redacted]\n", "    |  ::add-mask::indented\n",
 			"    | a later log line with [redacted]\n")
@@ -1167,9 +1202,75 @@ redact "later SYNTHSECRET-handed"; echo "${_redacted}" >&2`
 	t.Run("only a registering command takes a mask command", func(t *testing.T) {
 		stdout, stderr := run(t, true, nil, `redacted bash -c 'echo "::add-mask::not-handed"'`)
 		if registered := checkDeployOutput(t, stdout, stderr, true, nil); len(registered) > 0 {
-			t.Errorf("registered %v", registered)
+			t.Errorf("registered %d values, want none", len(registered))
 		}
 		assertContains(t, stdout, "    | ::add-mask::not-handed\n")
+	})
+
+	// a runner ends a line at a carriage return as at a line feed, and takes '##[' anywhere in a line as a command:
+	// every part of a line is prefixed, '##[' is defused, and a final line without a line break is not lost
+	const breaks = `register_secret SYNTHSECRET-known
+printf 'cr one\rcr ::error::SYNTHCOMMAND two\r\ncrlf ##[warning]SYNTHCOMMAND three\r\nuses SYNTHSECRET-known\n\nunterminated\r::error::SYNTHCOMMAND last' | redact_stream`
+	t.Run("every line break is prefixed", func(t *testing.T) {
+		for _, runner := range []bool{false, true} {
+			stdout, stderr := run(t, runner, nil, breaks)
+			checkDeployOutput(t, stdout, stderr, runner, nil)
+			stdout = withoutMasks(stdout)
+			want := "    | cr one\n    | cr ::error::SYNTHCOMMAND two\n    | crlf ##[\\warning]SYNTHCOMMAND three\n" +
+				"    | uses [redacted]\n    | \n    | unterminated\n    | ::error::SYNTHCOMMAND last\n"
+			if stdout != want {
+				t.Errorf("redact_stream printed:\n%s\nwant:\n%s", inert(stdout), inert(want))
+			}
+		}
+	})
+
+	// a mask command after a carriage return is handed over as one at the start of a line is: the runner would
+	// have taken it as one, and shown it would print the credential
+	const handoverAfterCR = `redacted --registering bash -c 'printf "progress\r::add-mask::SYNTHSECRET-handed\r\nenabling SYNTHSECRET-handed\n"'`
+	t.Run("a registering command hands a credential over after a carriage return", func(t *testing.T) {
+		for _, runner := range []bool{false, true} {
+			stdout, stderr := run(t, runner, nil, handoverAfterCR)
+			registered := checkDeployOutput(t, stdout, stderr, runner, nil)
+			if runner && !slices.Equal(registered, []string{"SYNTHSECRET-handed"}) {
+				t.Errorf("registered %d values, want the handed-over credential once", len(registered))
+			}
+			assertContains(t, stdout, "    | progress\n", "    | enabling [redacted]\n")
+		}
+	})
+
+	// every log helper of both scripts prints a message's further lines, whatever breaks them, prefixed, and defuses
+	// '##[' in every line, its first included
+	t.Run("every log helper", func(t *testing.T) {
+		for _, script := range []string{dockerScript, linuxScript} {
+			names, definitions := logHelpers(t, script)
+			if len(names) < 4 {
+				t.Fatalf("%s defines %d log helpers, want at least 4", script, len(names))
+			}
+			var program strings.Builder
+			program.WriteString(definitions)
+			program.WriteString("register_secret SYNTHSECRET-known\n")
+			program.WriteString(`printf -v m 'first SYNTHSECRET-known\r\n::error::SYNTHCOMMAND crlf\r::warning::SYNTHCOMMAND cr\n  ::notice::SYNTHCOMMAND lf\na legacy ##[error]SYNTHCOMMAND\n'` + "\n")
+			program.WriteString(`printf -v u 'one\r::error::SYNTHCOMMAND unterminated'` + "\n")
+			for _, name := range names {
+				program.WriteString(name + ` "$m"; ` + name + ` "$u"; ` + name + " '##[group]SYNTHCOMMAND single'\n")
+			}
+			for _, runner := range []bool{false, true} {
+				stdout, stderr := run(t, runner, nil, program.String())
+				checkDeployOutput(t, stdout, stderr, runner, nil)
+				if withoutMasks(stdout) != "" {
+					t.Errorf("'%s': the log helpers wrote to standard output", script)
+				}
+				if got, want := strings.Count(stderr, "SYNTHCOMMAND"), 6*len(names); got != want {
+					t.Errorf("'%s': the log helpers printed %d of %d message lines", script, got, want)
+				}
+				if got := strings.Count(stderr, "first [redacted]"); got != len(names) {
+					t.Errorf("'%s': %d of %d log helpers printed the redacted first line", script, got, len(names))
+				}
+				assertContains(t, stderr, "    | ::error::SYNTHCOMMAND crlf\n", "    | ::warning::SYNTHCOMMAND cr\n",
+					"    |   ::notice::SYNTHCOMMAND lf\n", "    | a legacy ##[\\error]SYNTHCOMMAND\n",
+					"    | ::error::SYNTHCOMMAND unterminated\n", " ##[\\group]SYNTHCOMMAND single")
+			}
+		}
 	})
 
 	// standard output that cannot be written: /dev/full fails every write
@@ -1189,7 +1290,7 @@ redact "later SYNTHSECRET-handed"; echo "${_redacted}" >&2`
 	t.Run("a passing command fails when its output cannot be written", func(t *testing.T) {
 		_, stderr := run(t, false, full(t), `s=0; redacted bash -c 'echo out' || s=$?; echo "status $s" >&2`)
 		if strings.Contains(stderr, "status 0") || !strings.Contains(stderr, "status ") {
-			t.Errorf("the redaction's failure was not returned:\n%s", stderr)
+			t.Errorf("the redaction's failure was not returned:\n%s", inert(stderr))
 		}
 	})
 }
@@ -1260,23 +1361,23 @@ func TestDeployPreflight(t *testing.T) {
 	t.Run("every command reaches its fake", func(t *testing.T) {
 		si := setup(t, "docker\nsudo\nordinary\n")
 		if status, out, err := start(t, si); err != nil || status != 0 {
-			t.Fatalf("the stand-in deployment did not run to completion: status %d, %v\n%s", status, err, out)
+			t.Fatalf("the stand-in deployment did not run to completion: status %d, %s\n%s", status, oneLine(fmt.Sprint(err)), inert(out))
 		}
 		if got := marked(t, si.marks); !slices.Equal(got, []string{"approved-ordinary", "deployed", "fake-docker", "fake-sudo"}) {
-			t.Errorf("ran %v", got)
+			t.Errorf("ran '%s'", oneLine(fmt.Sprint(got)))
 		}
 	})
 	t.Run("a host command without a fake does not resolve", func(t *testing.T) {
 		si := setup(t, "docker\nnewtool\n")
 		status, out, err := start(t, si)
 		if err != nil {
-			t.Fatalf("preflight refused a complete set of fakes: %v", err)
+			t.Fatalf("preflight refused a complete set of fakes: %s", oneLine(err.Error()))
 		}
 		if status != 127 || !strings.Contains(out, "newtool: command not found") {
-			t.Errorf("the stand-in deployment exited with status %d, want 127 for an unresolved command:\n%s", status, out)
+			t.Errorf("the stand-in deployment exited with status %d, want 127 for an unresolved command:\n%s", status, inert(out))
 		}
 		if got := marked(t, si.marks); !slices.Equal(got, []string{"fake-docker"}) {
-			t.Errorf("ran %v", got)
+			t.Errorf("ran '%s'", oneLine(fmt.Sprint(got)))
 		}
 	})
 	for _, c := range []struct {
@@ -1316,10 +1417,10 @@ func TestDeployPreflight(t *testing.T) {
 			c.breakFakes(t, &si)
 			_, _, err := start(t, si)
 			if err == nil || !strings.Contains(err.Error(), c.want) {
-				t.Fatalf("preflight returned %v, want an error with '%s'", err, c.want)
+				t.Fatalf("preflight returned '%s', want an error with '%s'", oneLine(fmt.Sprint(err)), c.want)
 			}
 			if got := marked(t, si.marks); len(got) > 0 {
-				t.Errorf("ran %v before the preflight refused", got)
+				t.Errorf("ran '%s' before the preflight refused", oneLine(fmt.Sprint(got)))
 			}
 		})
 	}
