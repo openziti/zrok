@@ -10,6 +10,20 @@ from zrok_api.exceptions import ApiException
 import zrok2.model as model
 
 
+def DefaultNameSelection(root: Root) -> model.NameSelection:
+    """The name selection a public share uses when it is given none, as the zrok2 CLI chooses it: the parsed
+    Root.DefaultNamespace(). An environment that still configures the zrok v1 default_frontend, and no v2 default, is
+    refused rather than published through 'public', since that frontend may not be what the user meant."""
+    namespace, frm = root.DefaultNamespace()
+    legacy = root.cfg.DefaultFrontend if root.cfg is not None else ""
+    if legacy and frm == "binary":
+        raise ValueError(f"the environment's configuration sets the zrok v1 default_frontend '{legacy}', which zrok v2 "
+                         "does not use, and no zrok v2 default namespace; set one with "
+                         "'zrok2 config set defaultNamespace <namespace token>' or ZROK2_DEFAULT_NAMESPACE, or select "
+                         "namespaces explicitly, for example [NameSelection(NamespaceToken='public')]")
+    return model.ParseNameSelection(namespace)
+
+
 class Share():
     root: Root
     request: model.ShareRequest
@@ -29,6 +43,9 @@ class Share():
 
 
 def CreateShare(root: Root, request: model.ShareRequest) -> model.Share:
+    """Creates the share the request describes, sending its name selections as given, as the Go SDK does. A public
+    request without NameSelections creates a share with no frontend endpoint; DefaultNameSelection(root) is the
+    selection the zrok2 CLI would use."""
     if not root.IsEnabled():
         raise Exception("environment is not enabled; enable with 'zrok enable' first!")
 
@@ -101,8 +118,9 @@ def CreateShare(root: Root, request: model.ShareRequest) -> model.Share:
     except Exception as e:
         raise Exception("unable to create share", e)
 
+    # the controller answers null, not [], when a share has no frontend endpoint
     return model.Share(Token=res.share_token,
-                       FrontendEndpoints=res.frontend_proxy_endpoints)
+                       FrontendEndpoints=list(res.frontend_proxy_endpoints or []))
 
 
 def __newPrivateShare(root: Root, request: model.ShareRequest) -> ShareRequest:
@@ -119,7 +137,7 @@ def __newPrivateShare(root: Root, request: model.ShareRequest) -> ShareRequest:
     return ShareRequest(env_zid=root.env.ZitiIdentity,
                         share_mode=request.ShareMode,
                         backend_mode=request.BackendMode,
-                        backend_proxy_endpoint=request.Target,
+                        target=request.Target,
                         auth_scheme=model.AUTH_SCHEME_NONE,
                         permission_mode=request.PermissionMode,
                         access_grants=request.AccessGrants,
@@ -128,6 +146,18 @@ def __newPrivateShare(root: Root, request: model.ShareRequest) -> ShareRequest:
 
 
 def __newPublicShare(root: Root, request: model.ShareRequest) -> ShareRequest:
+    # v1 selected frontends; v2 selects namespaces, and its request has no field for frontends. a frontend name is
+    # not a namespace token, so it is refused rather than dropped or reinterpreted: dropped, the share would be
+    # created without a frontend endpoint.
+    if request.Frontends:
+        raise ValueError("ShareRequest.Frontends is not supported by zrok v2; select a namespace with "
+                         "NameSelections, for example [NameSelection(NamespaceToken='public')]")
+    # the v2 request has no unique name either; dropped, the share would get a generated name instead
+    if request.UniqueName:
+        raise ValueError("ShareRequest.UniqueName is not supported for a public share by zrok v2; to reach the "
+                         "share at a name you have created (zrok2 create name), select it: "
+                         "NameSelections=[NameSelection(NamespaceToken='<namespace>', Name='<name>')]")
+
     name_selections = None
     if request.NameSelections:
         name_selections = [
@@ -140,18 +170,18 @@ def __newPublicShare(root: Root, request: model.ShareRequest) -> ShareRequest:
 
     ret = ShareRequest(env_zid=root.env.ZitiIdentity,
                        share_mode=request.ShareMode,
-                       frontend_selection=request.Frontends,
                        backend_mode=request.BackendMode,
-                       backend_proxy_endpoint=request.Target,
+                       target=request.Target,
                        auth_scheme=model.AUTH_SCHEME_NONE,
                        oauth_email_domains=request.OauthEmailAddressPatterns,
-                       oauth_authorization_check_interval=request.OauthAuthorizationCheckInterval,
                        permission_mode=request.PermissionMode,
                        access_grants=request.AccessGrants,
                        name_selections=name_selections,
                        )
     if request.OauthProvider != "":
         ret.oauth_provider = request.OauthProvider
+    if request.OauthAuthorizationCheckInterval != "":
+        ret.oauth_refresh_interval = request.OauthAuthorizationCheckInterval
 
     return ret
 

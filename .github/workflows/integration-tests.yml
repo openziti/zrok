@@ -113,11 +113,15 @@ jobs:
           python3 tests/integration-workflow/check-results.py --format junit --exit-status "${status}" \
             --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
 
+      # zrok v2 reports a share's endpoint as a host name; the harness reaches it through this instance's public
+      # frontend, at the scheme and port below
       - name: Run Python SDK example tests
         shell: bash
         env:
           ZROK2_API_ENDPOINT: http://localhost:18080
           ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          ZROK2_FRONTEND_SCHEME: http
+          ZROK2_FRONTEND_PORT: '8080'
         run: |
           if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
             echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"

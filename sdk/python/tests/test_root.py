@@ -30,6 +30,41 @@ class TestRootIsEnabled:
         assert root.IsEnabled() is False
 
 
+class TestDefaultNamespace:
+    """The namespace a public share selects when none is given, resolved as the zrok2 CLI resolves it."""
+
+    @patch.dict(os.environ, {}, clear=False)
+    def test_binary_default(self):
+        os.environ.pop("ZROK2_DEFAULT_NAMESPACE", None)
+        ns = Root().DefaultNamespace()
+        assert (ns.namespace, ns.frm) == ("public", "binary")
+
+    @patch.dict(os.environ, {}, clear=False)
+    def test_config_overrides_default(self):
+        os.environ.pop("ZROK2_DEFAULT_NAMESPACE", None)
+        ns = Root(cfg=Config(DefaultNamespace="team")).DefaultNamespace()
+        assert (ns.namespace, ns.frm) == ("team", "config")
+
+    @patch.dict(os.environ, {"ZROK2_DEFAULT_NAMESPACE": "other"}, clear=False)
+    def test_environment_overrides_config(self):
+        ns = Root(cfg=Config(DefaultNamespace="team")).DefaultNamespace()
+        assert (ns.namespace, ns.frm) == ("other", "ZROK2_DEFAULT_NAMESPACE")
+
+    @patch.dict(os.environ, {}, clear=False)
+    def test_v1_default_frontend_is_not_a_namespace(self):
+        os.environ.pop("ZROK2_DEFAULT_NAMESPACE", None)
+        ns = Root(cfg=Config(DefaultFrontend="my-frontend")).DefaultNamespace()
+        assert ns.namespace == "public"
+
+    def test_load_reads_default_namespace(self, tmp_path):
+        import zrok2.environment.root as root_mod
+        cf = tmp_path / "config.json"
+        cf.write_text(json.dumps({"api_endpoint": "https://x.io", "default_namespace": "team"}))
+        with patch.object(root_mod, "configFile", return_value=str(cf)):
+            cfg = getattr(root_mod, "__loadConfig")()
+        assert cfg == Config(ApiEndpoint="https://x.io", DefaultNamespace="team")
+
+
 class TestApiEndpoint:
     def test_default_endpoint(self):
         root = Root()

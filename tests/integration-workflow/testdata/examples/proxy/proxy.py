@@ -30,6 +30,6 @@ def body(path):
     return b"altered " + data if m == "wrong-content" else data
 
 
-srv, url = fx.frontend(body)
-logger.info(f"Access proxy at: {fx.endpoint(url, m)}")
+srv, host = fx.frontend("proxy", body, m)
+logger.info(f"Access proxy at: {', '.join(fx.endpoints(host, m, target))}")
 fx.run(srv, m)

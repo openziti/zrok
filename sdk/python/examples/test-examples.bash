@@ -17,10 +17,16 @@
 # does not show that they did: those handlers can fail without changing the exit status. This script does not check
 # the controller; verify that shares, accesses and environments are gone there.
 #
+# zrok v2 reports a public share's frontend endpoint as a host name, '<name>.<namespace>'. The scheme and port belong
+# to the instance's public frontend, so the harness is given them and requests '<scheme>://<host>:<port>/', as the Go
+# canary does. A missing, empty or malformed endpoint fails the run; the harness never falls back to the local target.
+#
 # Requires:
-#   ZROK2_API_ENDPOINT  controller URL
-#   ZROK2_ADMIN_TOKEN   admin secret for account creation
-#   sdk/python/.venv    with the SDK and the examples' requirements installed
+#   ZROK2_API_ENDPOINT     controller URL
+#   ZROK2_ADMIN_TOKEN      admin secret for account creation
+#   ZROK2_FRONTEND_SCHEME  the public frontend's scheme, http or https
+#   ZROK2_FRONTEND_PORT    the public frontend's port
+#   sdk/python/.venv       with the SDK and the examples' requirements installed
 #   curl
 #
 # Optional, in seconds:
@@ -29,7 +35,8 @@
 #   ZROK2_EXAMPLES_REQUEST_TIMEOUT   a single request (default 10)
 #
 # Usage:
-#   ZROK2_API_ENDPOINT=http://localhost:18080 ZROK2_ADMIN_TOKEN=<token> bash sdk/python/examples/test-examples.bash
+#   ZROK2_API_ENDPOINT=http://localhost:18080 ZROK2_ADMIN_TOKEN=<token> ZROK2_FRONTEND_SCHEME=http \
+#       ZROK2_FRONTEND_PORT=8080 bash sdk/python/examples/test-examples.bash
 
 set -o errexit
 set -o nounset
@@ -55,14 +62,31 @@ WORK=""
 CHILD_PID=""
 CHILD_STATUS=""
 
-# print a child's log for diagnosis, with the admin token removed
+# print the end of a child's log for diagnosis: the admin token removed, control characters replaced with '?', and
+# every line prefixed, so no line the child wrote can act as a workflow command on a runner
 show_log() {
     local name="$1" file="$2" line
     [[ -f "${file}" ]] || return 0
     echo "----- ${name}: $(basename "${file}") -----" >&2
     while IFS= read -r line || [[ -n "${line}" ]]; do
-        printf '%s\n' "${line//"${ZROK2_ADMIN_TOKEN}"/[redacted]}" >&2
+        [[ -n "${ZROK2_ADMIN_TOKEN:-}" ]] && line="${line//"${ZROK2_ADMIN_TOKEN}"/[redacted]}"
+        line="${line//[[:cntrl:]]/?}"
+        printf '    | %s\n' "${line}" >&2
     done < <(tail -n 40 "${file}")
+}
+
+# sanitize <text>; sets SANITIZED to the text with the admin token removed, every character outside a conservative
+# set replaced with '?', and at most 120 characters, so a value quoted in a message cannot carry a credential or a
+# control sequence
+SANITIZED=""
+sanitize() {
+    local text="$1"
+    [[ -n "${ZROK2_ADMIN_TOKEN:-}" ]] && text="${text//"${ZROK2_ADMIN_TOKEN}"/[redacted]}"
+    text="${text//[^A-Za-z0-9._:\/\[\] -]/?}"
+    if (( ${#text} > 120 )); then
+        text="${text:0:120}..."
+    fi
+    SANITIZED="${text}"
 }
 
 fail() {
@@ -184,6 +208,16 @@ trap 'exit 143' TERM
 if [[ -z "${ZROK2_API_ENDPOINT:-}" || -z "${ZROK2_ADMIN_TOKEN:-}" ]]; then
     fail "ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set"
 fi
+FRONTEND_SCHEME="${ZROK2_FRONTEND_SCHEME:-}"
+FRONTEND_PORT="${ZROK2_FRONTEND_PORT:-}"
+if [[ "${FRONTEND_SCHEME}" != "http" && "${FRONTEND_SCHEME}" != "https" ]]; then
+    sanitize "${FRONTEND_SCHEME}"
+    fail "ZROK2_FRONTEND_SCHEME must be http or https, not '${SANITIZED}'"
+fi
+if ! [[ "${FRONTEND_PORT}" =~ ^[1-9][0-9]{0,4}$ ]] || (( FRONTEND_PORT > 65535 )); then
+    sanitize "${FRONTEND_PORT}"
+    fail "ZROK2_FRONTEND_PORT must be a port number from 1 to 65535, not '${SANITIZED}'"
+fi
 WORK="$(mktemp -d "${TMPDIR:-/tmp}/zrok2-examples.XXXXXX")"
 
 # new_home <name>; creates a HOME with only metadata and the API endpoint, so the example enables a fresh environment
@@ -200,10 +234,10 @@ fetch() {
     curl --silent --show-error --fail --max-time "${REQUEST_TIMEOUT}" --output "$2" "$1" 2>> "${WORK}/curl.log"
 }
 
-# expect_content <name> <url> <expected-file>; polls until the url returns exactly the expected body, failing at the
-# readiness timeout with what it saw last
+# expect_content <name> <url> <expected-file> <log>; polls until the url returns exactly the expected body, failing
+# at the readiness timeout with what it saw last and the child's log
 expect_content() {
-    local name="$1" url="$2" expected="$3" deadline=$(( SECONDS + READY_TIMEOUT + 1 )) body="${WORK}/$1/body" seen="nothing"
+    local name="$1" url="$2" expected="$3" log="$4" deadline=$(( SECONDS + READY_TIMEOUT + 1 )) body="${WORK}/$1/body" seen="nothing"
     while (( SECONDS < deadline )); do
         if fetch "${url}" "${body}"; then
             if cmp -s "${body}" "${expected}"; then
@@ -215,17 +249,44 @@ expect_content() {
         fi
         sleep 1
     done
-    fail "${name}: '${url}' returned ${seen} instead of the expected content within ${READY_TIMEOUT}s"
+    show_log "${name}" "${log}"
+    fail "${name}: delivery failed: '${url}' returned ${seen} instead of the expected content within ${READY_TIMEOUT}s"
 }
 
-# first_endpoint <file> <prefix>; sets ENDPOINT to the first url on the line that starts with the prefix
+# frontend_url <name> <file> <prefix> <target>; reads the endpoints the child reported on the first line holding the
+# prefix, and sets ENDPOINT to the first of them and URL to the frontend url for it. zrok v2 reports each endpoint as
+# a bare host name, so anything else fails: no endpoints, an empty first entry, a scheme, a port, a path, an address
+# or a single label. the url is built from the frontend's scheme and port alone, never from the target.
 ENDPOINT=""
-first_endpoint() {
-    local line
-    line="$(grep -m1 -- "$2" "$1" || true)"
-    line="${line#*"$2"}"
-    line="${line#"${line%%[![:space:]]*}"}"
-    ENDPOINT="${line%%[,[:space:]]*}"
+URL=""
+frontend_url() {
+    local name="$1" file="$2" prefix="$3" target="$4" line list label
+    line="$(grep -m1 -- "${prefix}" "${file}" || true)"
+    if [[ -z "${line}" ]]; then
+        show_log "${name}" "${file}"
+        fail "${name}: no endpoint line in its output"
+    fi
+    list="${line#*"${prefix}"}"
+    list="${list#"${list%%[![:space:]]*}"}"
+    list="${list%"${list##*[![:space:]]}"}"
+    if [[ -z "${list}" ]]; then
+        show_log "${name}" "${file}"
+        fail "${name}: empty endpoint list: the share has no frontend endpoint"
+    fi
+    ENDPOINT="${list%%,*}"
+    ENDPOINT="${ENDPOINT%"${ENDPOINT##*[![:space:]]}"}"
+    label='[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?'
+    if [[ -z "${ENDPOINT}" ]] || (( ${#ENDPOINT} > 253 )) || ! [[ "${ENDPOINT}" =~ ^${label}(\.${label})+$ ]] \
+            || [[ "${ENDPOINT}" =~ ^[0-9.]+$ ]]; then
+        sanitize "${ENDPOINT}"
+        show_log "${name}" "${file}"
+        fail "${name}: malformed endpoint '${SANITIZED}': expected a host name such as '<name>.<namespace>'"
+    fi
+    URL="${FRONTEND_SCHEME}://${ENDPOINT}:${FRONTEND_PORT}/"
+    if [[ -n "${target}" && "${URL}" == "${target%/}/"* ]]; then
+        show_log "${name}" "${file}"
+        fail "${name}: its endpoint is the target itself"
+    fi
 }
 
 # ============================================================
@@ -256,19 +317,17 @@ wait_ready target "${TARGET_PID}" "${WORK}/target/out.log" "Serving HTTP on"
 TARGET_PORT="$(sed -n 's/.* port \([0-9][0-9]*\).*/\1/p' "${WORK}/target/out.log" | head -n 1)"
 [[ -n "${TARGET_PORT}" ]] || fail "target: unable to read its port"
 TARGET_URL="http://127.0.0.1:${TARGET_PORT}"
-expect_content target "${TARGET_URL}/health" "${WORK}/target/site/health"
+expect_content target "${TARGET_URL}/health" "${WORK}/target/site/health" "${WORK}/target/err.log"
 
 new_home proxy
 start_child proxy "${HOME_DIR}" /dev/null "${WORK}/proxy/out.log" "${WORK}/proxy/err.log" \
     "${PYTHON}" "${SCRIPT_DIR}/proxy/proxy.py" "${TARGET_URL}"
 PROXY_PID="${CHILD_PID}"
 # the proxy logs its target before its endpoints, so read only the endpoint line
-wait_ready proxy "${PROXY_PID}" "${WORK}/proxy/err.log" "Access proxy at: "
-first_endpoint "${WORK}/proxy/err.log" "Access proxy at: "
-[[ "${ENDPOINT}" == http://* || "${ENDPOINT}" == https://* ]] || fail "proxy: no frontend endpoint in its output"
-[[ "${ENDPOINT}" != "${TARGET_URL}"* ]] || fail "proxy: its endpoint is the target itself"
-log_info "proxy: endpoint '${ENDPOINT}'"
-expect_content proxy "${ENDPOINT%/}/health" "${WORK}/target/site/health"
+wait_ready proxy "${PROXY_PID}" "${WORK}/proxy/err.log" "Access proxy at:"
+frontend_url proxy "${WORK}/proxy/err.log" "Access proxy at:" "${TARGET_URL}"
+log_info "proxy: endpoint '${ENDPOINT}' at '${URL}'"
+expect_content proxy "${URL}health" "${WORK}/target/site/health" "${WORK}/proxy/err.log"
 log_pass "proxy: the public share returned the target's content"
 stop_child proxy "${PROXY_PID}" "${WORK}/proxy/err.log"
 stop_child target "${TARGET_PID}" "${WORK}/target/err.log"
@@ -285,10 +344,9 @@ start_child http-server "${HOME_DIR}" /dev/null "${WORK}/http-server/out.log" "$
     "${PYTHON}" "${SCRIPT_DIR}/http-server/server.py"
 SERVER_PID="${CHILD_PID}"
 wait_ready http-server "${SERVER_PID}" "${WORK}/http-server/out.log" "Access server at the following endpoints:"
-first_endpoint "${WORK}/http-server/out.log" "Access server at the following endpoints:"
-[[ "${ENDPOINT}" == http://* || "${ENDPOINT}" == https://* ]] || fail "http-server: no frontend endpoint in its output"
-log_info "http-server: endpoint '${ENDPOINT}'"
-expect_content http-server "${ENDPOINT%/}/" "${WORK}/http-server/expected"
+frontend_url http-server "${WORK}/http-server/out.log" "Access server at the following endpoints:" ""
+log_info "http-server: endpoint '${ENDPOINT}' at '${URL}'"
+expect_content http-server "${URL}" "${WORK}/http-server/expected" "${WORK}/http-server/err.log"
 log_pass "http-server: the public share returned the example's response"
 stop_child http-server "${SERVER_PID}" "${WORK}/http-server/err.log"
 

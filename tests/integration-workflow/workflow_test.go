@@ -88,6 +88,7 @@ func newWorkflowRepo(t *testing.T) *workflowRepo {
     echo "token_sha256=$(printf '%s' "${ZROK2_ADMIN_TOKEN:-}" | sha256sum | cut -d' ' -f1)"
     echo "ziti_pwd=${ZITI_PWD:+set}"
     echo "endpoint=${ZROK2_API_ENDPOINT:-}"
+    echo "frontend=${ZROK2_FRONTEND_SCHEME:-}://:${ZROK2_FRONTEND_PORT:-}"
 } > "${FAKE_STATE}/examples.env"
 exit "${FAKE_EXAMPLES_STATUS:-0}"
 `, 0o755)
@@ -371,6 +372,10 @@ func TestPythonExamplesStep(t *testing.T) {
 		}
 		if got["endpoint"] != "http://localhost:18080" {
 			t.Errorf("the harness received endpoint '%s'", got["endpoint"])
+		}
+		// the compose instance's public frontend serves http on 8080
+		if got["frontend"] != "http://:8080" {
+			t.Errorf("the harness received frontend scheme and port '%s'", got["frontend"])
 		}
 	}
 	runCases(t, step, "", []stepCase{

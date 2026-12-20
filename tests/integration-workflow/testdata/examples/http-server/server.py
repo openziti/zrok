@@ -15,6 +15,6 @@ fx.require_environment()
 fx.before_ready(m)
 
 response = b"Look! It's not zrok!" if m == "wrong-content" else b"Look! It's zrok!"
-srv, url = fx.frontend(lambda path: response)
-print("Access server at the following endpoints: ", fx.endpoint(url, m))
+srv, host = fx.frontend("http-server", lambda path: response, m)
+print("Access server at the following endpoints: ", "\n".join(fx.endpoints(host, m)))
 fx.run(srv, m)
