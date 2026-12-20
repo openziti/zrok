@@ -80,6 +80,7 @@ jobs:
       # every zrok2 service on that image and fails unless each one, and the controller's reported version, is shown to
       # be it.
       - name: Start zrok2 instance (built from source)
+        id: deploy
         run: |
           ARGS=(--keep --expected-revision "${{ github.sha }}" --ziti-tag "${{ steps.ziti-docker-version.outputs.ZITI_TEST_VERSION }}")
           if [[ -n "${{ vars.ZITI_TEST_REPO }}" ]]; then
@@ -138,6 +139,13 @@ jobs:
           export ZROK2_ADMIN_TOKEN
           bash sdk/python/examples/test-examples.bash
 
+      # what the canary, the tests and the examples left on the controller, read-only from its database. it fails
+      # unless every temporary environment, share and access was released; the test accounts and the canary's reserved
+      # name are retained and counted. it runs after a failed test too, and not when there is no instance to read.
+      - name: Inventory the controller
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --inventory
+
       # each service's state, redacted with the credentials in the instance's .env. the deployment step shows the
       # container logs itself when it fails: this separate invocation cannot know every credential they carry, the
       # canary's account token among them, so it withholds them.
@@ -145,6 +153,8 @@ jobs:
         if: failure()
         run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --diagnostics
 
+      # fails, without hiding an earlier failure, when the tear down fails or leaves a container, network or volume of
+      # the instance behind
       - name: Tear down
         if: always()
         run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --only-clean
@@ -205,6 +215,7 @@ jobs:
       # the candidate is github.sha, as in the docker job. the script fails unless the installed packages are its
       # snapshot and the running zrok2 services and controller are shown to be it.
       - name: Run Linux deployment test (keep instance)
+        id: deploy
         env:
           ZITIPAX_DEB: ${{ vars.ZITIPAX_DEB }}
           ZITIPAX_RPM: ${{ vars.ZITIPAX_RPM }}
@@ -244,6 +255,11 @@ jobs:
           python3 tests/integration-workflow/check-results.py --format gotest --exit-status "${status}" \
             --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
 
+      # as in the docker job: what the canary and the tests left on the controller, read-only from its database
+      - name: Inventory the controller
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        run: bash ./nfpm/dangerous.linux.test.bash --inventory
+
       # each unit's state, redacted with the credentials in the controller configuration. the deployment step shows
       # the journals itself when it fails: this separate invocation knows neither every credential they carry nor
       # where the instance's journal begins, so it withholds them. it runs before the tear down, which removes that
@@ -252,6 +268,8 @@ jobs:
         if: failure()
         run: bash ./nfpm/dangerous.linux.test.bash --diagnostics
 
+      # fails, without hiding an earlier failure, when the tear down fails or leaves a unit running, or a package or
+      # data directory it removes behind; influxdb2, its repository and the caches are kept on purpose
       - name: Tear down Linux instance
         if: always()
         run: bash ./nfpm/dangerous.linux.test.bash --only-clean

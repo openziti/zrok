@@ -14,8 +14,9 @@
 #   --ziti-repo <repo>         Ziti image repo prefix (default: docker.io/openziti)
 #   --ziti-tag <tag>           Ziti controller+router image tag (default: latest)
 #   --keep                     keep the stack running on exit (for inspection)
-#   --only-clean               tear down a kept instance and exit
+#   --only-clean               tear down a kept instance, verify that it is gone, and exit
 #   --diagnostics              print the stack's status, redacted, and exit
+#   --inventory                count what remains on a kept instance's controller, and exit
 #
 # Examples:
 #   bash dangerous.docker.test.bash
@@ -33,6 +34,12 @@
 # services running, zrok2-init and the canary exited with status 0), records the image IDs and registry digests of
 # the others, and fails on any mismatch or missing evidence. The evidence goes to the log and, on a runner, the step
 # summary. Without --expected-revision the candidate is the checkout's HEAD, and the result says so.
+#
+# Inventory and tear down: --inventory, run once the tests against a kept stack have finished, counts what remains
+# on its controller, read-only from its database, and fails unless every temporary environment, share and access was
+# released and everything else live is a known test fixture or bootstrap resource; an inventory that cannot be read
+# fails as well. Every tear down, --only-clean's and a run's own, then checks that no container, network or volume of
+# the compose project remains, and fails when one does or the removal itself failed. The images are kept.
 #
 # Credentials: the script generates the stack's secrets and prints none of them. Its own messages pass through
 # redact, which hides each registered credential, Ziti session tokens and JWTs; the output of every command it runs
@@ -59,8 +66,11 @@ Usage: dangerous.docker.test.bash [OPTIONS]
   --ziti-repo <repo>         Ziti image repo prefix (default: docker.io/openziti)
   --ziti-tag <tag>           Ziti controller+router image tag (default: latest)
   --keep                     keep the stack running on exit (for inspection)
-  --only-clean               tear down a kept instance (volumes included) and exit
+  --only-clean               tear down a kept instance (volumes included), verify
+                             that it is gone, and exit
   --diagnostics              print the stack's status, redacted, and exit
+  --inventory                count what remains on a kept instance's controller, and
+                             fail on a temporary resource the tests did not release
 
 State from a prior run is always destroyed at the start via 'docker compose
 down -v'. Use --keep to leave the stack running for post-mortem inspection.
@@ -280,6 +290,116 @@ check_identity() {
 }
 
 # ============================================================
+# Controller inventory
+# ============================================================
+
+# what the tests leave on the disposable controller once they have finished, read from its database. every
+# temporary environment, share and access must have been released. the test accounts, which no test deletes, and the
+# canary's reserved name, which outlives its share by design, are retained and counted by kind, as are the
+# bootstrap's public frontend and namespace. anything else that is live is unexpected. soft-deleted rows are not live.
+# the query reads counts alone, never an email, token or other value. the store keeps emails in lower case, and
+# PostgreSQL's like is case-sensitive, so the patterns are lower case. it uses only SQL that PostgreSQL and sqlite
+# share, so that it can be tested on the store's own schema without a server; the session that runs it is read-only.
+inventory_sql() {
+    cat <<'SQL'
+select 'inventory', 'account', case
+        when email like 'canary-%@zrok.internal' then 'canary'
+        when email like 'integration-test-%@zrok.internal' then 'python-integration'
+        when email like 'example-%@zrok.internal' then 'python-example'
+        when email like 'integ-testintegration%@zrok.internal' then 'go-integration'
+        when email = 'test@example.com' then 'linux-test'
+        else 'unexpected' end, count(*)
+    from accounts where not deleted group by 3
+union all
+select 'inventory', 'environment', 'temporary', count(*) from environments where not deleted
+union all
+select 'inventory', 'share', 'temporary', count(*) from shares where not deleted
+union all
+select 'inventory', 'access', 'temporary', count(*) from frontends where not deleted and environment_id is not null
+union all
+select 'inventory', 'frontend', case when public_name = 'public' then 'bootstrap' else 'unexpected' end, count(*)
+    from frontends where not deleted and environment_id is null group by 3
+union all
+select 'inventory', 'namespace', case when token = 'public' then 'bootstrap' else 'unexpected' end, count(*)
+    from namespaces where not deleted group by 3
+union all
+select 'inventory', 'name', case
+        when n.reserved and n.name like 'citest-%' and a.email like 'canary-%@zrok.internal' then 'canary-reserved'
+        else 'unexpected' end, count(*)
+    from names n join accounts a on a.id = n.account_id where not n.deleted group by 3;
+SQL
+}
+
+# verify_inventory <command...>: runs the inventory in a read-only session of the command, psql on the instance's
+# database reading from standard input, and shows each count and its verdict in the log and the step summary. it fails
+# when a temporary environment, share or access remains, when anything live is of no known kind, and when the
+# inventory cannot be read in full: a failed query, or no count of environments, shares or accesses.
+verify_inventory() {
+    local _output _status=0 _line _kind _class _count _verdict _failed=0 _found=" " _required
+    local -a _other=()
+    _output="$({ printf 'set default_transaction_read_only = on;\n'; inventory_sql; } | "$@" 2>&1)" || _status=$?
+    summary_line ""
+    summary_line "| controller resource | kind | count | verdict |"
+    summary_line "| --- | --- | --- | --- |"
+    while IFS= read -r _line; do
+        if [[ ! "${_line}" =~ ^inventory[|]([a-z]+)[|]([a-z-]+)[|]([0-9]+)$ ]]; then
+            [[ -z "${_line}" ]] || _other+=("${_line}")
+            continue
+        fi
+        _kind="${BASH_REMATCH[1]}"
+        _class="${BASH_REMATCH[2]}"
+        _count="${BASH_REMATCH[3]}"
+        case "${_kind}/${_class}" in
+            environment/temporary|share/temporary|access/temporary)
+                _found+="${_kind} "
+                _verdict="released"
+                (( _count == 0 )) || _verdict="not released" ;;
+            account/canary|account/python-integration|account/python-example|account/go-integration|account/linux-test)
+                _verdict="retained test account" ;;
+            name/canary-reserved)
+                _verdict="retained: the canary's reserved name" ;;
+            frontend/bootstrap|namespace/bootstrap)
+                _verdict="bootstrap" ;;
+            *)
+                _verdict="unexpected" ;;
+        esac
+        if [[ "${_verdict}" == "not released" || "${_verdict}" == unexpected ]]; then
+            _failed=1
+            log_error "inventory: ${_kind} '${_class}': ${_count} (${_verdict})"
+        else
+            log_info "inventory: ${_kind} '${_class}': ${_count} (${_verdict})"
+        fi
+        summary_line "| ${_kind} | ${_class} | ${_count} | ${_verdict} |"
+    done <<< "${_output}"
+    if (( ${#_other[@]} )); then
+        log_info "the inventory session also printed:"
+        printf '%s\n' "${_other[@]}" | redact_stream >&2
+    fi
+    if (( _status )); then
+        log_error "the inventory could not be obtained: the query failed (exit ${_status})"
+        _failed=2
+    fi
+    for _required in environment share access; do
+        if [[ "${_found}" != *" ${_required} "* ]]; then
+            log_error "the inventory could not be obtained in full: it has no ${_required} count"
+            _failed=2
+        fi
+    done
+    case "${_failed}" in
+        0)
+            log_pass "every temporary environment, share and access was released; only retained test fixtures and bootstrap resources remain"
+            return 0 ;;
+        1)
+            summary_line ""
+            summary_line "**Unexpected resources remain on the controller.**" ;;
+        *)
+            summary_line ""
+            summary_line "**The controller inventory could not be obtained.**" ;;
+    esac
+    return 1
+}
+
+# ============================================================
 # Utilities
 # ============================================================
 
@@ -386,6 +506,44 @@ remove_canary() {
         return 0
     fi
     docker rm -f "${_id}" >/dev/null 2>&1
+}
+
+# inventory_query: a psql session on the instance's database, in its postgresql container, reading from standard input
+inventory_query() {
+    compose_in_project exec -T postgresql psql -X -q -w -A -t -v ON_ERROR_STOP=1 -U zrok2 -d zrok2
+}
+
+# verify_teardown: whether the instance is gone: no container of the compose project, the canary's included, and no
+# network or volume compose created for it, each found by the project's label. the images, the candidate's among
+# them, are kept, as build caches are. it fails when anything of the project remains, or when docker cannot list it.
+verify_teardown() {
+    local _kind _found _failed=0 _filter="label=com.docker.compose.project=${COMPOSE_PROJECT}"
+    local -a _list
+    for _kind in container network volume; do
+        case "${_kind}" in
+            container) _list=(ps -a -q) ;;
+            *)         _list=("${_kind}" ls -q) ;;
+        esac
+        if ! _found="$(docker "${_list[@]}" --filter "${_filter}" 2>&1)"; then
+            log_error "could not list the ${_kind}s of '${COMPOSE_PROJECT}', so the tear down is not shown:"
+            redact_stream <<< "${_found}" >&2
+            summary_line "- ${_kind}s of \`${COMPOSE_PROJECT}\` after the tear down: could not be listed"
+            _failed=1
+        elif [[ -n "${_found}" ]]; then
+            log_error "${_kind}s of '${COMPOSE_PROJECT}' remain after the tear down:"
+            redact_stream <<< "${_found}" >&2
+            summary_line "- ${_kind}s of \`${COMPOSE_PROJECT}\` after the tear down: $(wc -l <<< "${_found}") remain"
+            _failed=1
+        else
+            summary_line "- ${_kind}s of \`${COMPOSE_PROJECT}\` after the tear down: none"
+        fi
+    done
+    if (( _failed )); then
+        summary_line ""
+        summary_line "**The tear down is not verified.**"
+        return 1
+    fi
+    log_pass "no container, network or volume of '${COMPOSE_PROJECT}' remains"
 }
 
 # ============================================================
@@ -543,9 +701,15 @@ KEEP=0
 COMPOSE_PROJECT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 ENV_FILE="${COMPOSE_PROJECT_DIR}/.env"
 
+# teardown: removes the stack and verifies that it is gone. it fails when compose fails to remove it or anything of
+# the project remains, and reports either.
 teardown() {
+    local _status=0
     log_section "Tear down"
-    redacted compose_down || true  # best-effort
+    redacted compose_down || _status=$?
+    (( ! _status )) || log_error "the tear down failed (exit ${_status})"
+    verify_teardown || _status=1
+    return "${_status}"
 }
 
 cleanup_on_exit() {
@@ -560,8 +724,10 @@ cleanup_on_exit() {
         log_info "the run stopped before its setup; any existing stack was left as it was"
     elif (( KEEP )); then
         log_info "keeping stack (--keep); run with --only-clean to tear down"
-    else
-        teardown
+    elif ! teardown && (( _exit_code == 0 )); then
+        # an earlier failure stays the one reported; the tear down's own is shown above
+        _exit_code=1
+        _fail_summary="the tear down failed or left the stack behind"
     fi
     if ! remove_build_context; then
         log_error "could not remove the candidate's build context '${_build_context}'"
@@ -618,8 +784,11 @@ Usage: dangerous.docker.test.bash [OPTIONS]
   --ziti-repo <repo>         Ziti image repo prefix (default: docker.io/openziti)
   --ziti-tag <tag>           Ziti controller+router image tag (default: latest)
   --keep                     keep the stack running on exit (for inspection)
-  --only-clean               tear down a kept instance (volumes included) and exit
+  --only-clean               tear down a kept instance (volumes included), verify
+                             that it is gone, and exit
   --diagnostics              print the stack's status, redacted, and exit
+  --inventory                count what remains on a kept instance's controller, and
+                             fail on a temporary resource the tests did not release
 
 State from a prior run is always destroyed at the start via 'docker compose
 down -v'. Use --keep to leave the stack running for post-mortem inspection.
@@ -634,6 +803,7 @@ ZITI_REPO=""
 ZITI_TAG=""
 ONLY_CLEAN=0
 DIAGNOSTICS=0
+INVENTORY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source-dir)        SOURCE_DIR="$2"; shift 2 ;;
@@ -643,6 +813,7 @@ while [[ $# -gt 0 ]]; do
         --keep)              KEEP=1; shift ;;
         --only-clean)        ONLY_CLEAN=1; shift ;;
         --diagnostics)       DIAGNOSTICS=1; shift ;;
+        --inventory)         INVENTORY=1; shift ;;
         *)                   usage ;;
     esac
 done
@@ -661,7 +832,10 @@ export COMPOSE_PROJECT_NAME="${COMPOSE_PROJECT}"
 if (( ONLY_CLEAN )); then
     trap - EXIT ERR  # teardown is intentional here; don't double-run it on exit
     log_section "Clean only"
-    teardown
+    if ! teardown; then
+        log_error "dangerous.docker.test: clean FAILED"
+        exit 1
+    fi
     log_info "clean complete"
     exit 0
 fi
@@ -670,6 +844,18 @@ if (( DIAGNOSTICS )); then
     trap - EXIT ERR  # read-only; never tears down, never fails the caller
     log_section "Diagnostics"
     dump_logs
+    exit 0
+fi
+
+# read-only, and run after the tests: what they left on the kept instance's controller. its result is the step's.
+if (( INVENTORY )); then
+    trap - EXIT ERR
+    log_section "Controller inventory"
+    register_env_secrets
+    if ! verify_inventory inventory_query; then
+        log_error "dangerous.docker.test: inventory FAILED"
+        exit 1
+    fi
     exit 0
 fi
 

@@ -18,7 +18,10 @@
 #
 #   FAKE_FAIL                build (the build fails), build-untagged (it leaves no image), no-revision-label (it
 #                            labels none), no-image-id (inspecting the candidate gives no ID), untag-before-up (the
-#                            candidate disappears before 'up'), compose-up, canary, agent-stats, metrics
+#                            candidate disappears before 'up'), compose-up, canary, agent-stats, metrics, down (the
+#                            tear down fails and removes nothing), down-keeps-volume (it leaves the database's volume
+#                            and reports success), docker-ls (listing containers, networks or volumes fails), and the
+#                            inventory's psql and psql-partial (fake_inventory)
 #   FAKE_CONTAINER_IMAGE     comma-separated <service>=<image>: that service's container runs the image named, pulled
 #   FAKE_STALE               comma-separated services whose container runs an earlier image under the same name
 #   FAKE_NO_CONTAINER        comma-separated services that have no container
@@ -29,6 +32,9 @@
 # a container has an ID, the compose project (COMPOSE_PROJECT_NAME, or the directory's name) and service it belongs
 # to, whether it is a one-off 'run', its image, state and exit status. 'compose down' removes the project's service
 # containers and leaves its one-off ones, which a caller removes itself; 'run --name' fails when the name is taken.
+# 'compose up' creates the project's network and volumes, in $FAKE_STATE/networks and volumes, each labelled with the
+# project, and 'down' removes the network, and with -v the volumes. 'ps', 'network ls' and 'volume ls' list them by
+# that label. 'compose exec postgresql psql' answers the inventory (fake_inventory) while the database runs.
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
@@ -39,7 +45,9 @@ unexpected() { echo "fake docker: unexpected 'docker $*'" >&2; echo "docker $*" 
 images="${FAKE_STATE}/images"
 tags="${FAKE_STATE}/tags"
 containers="${FAKE_STATE}/containers"
-mkdir -p "${images}" "${tags}" "${containers}"
+networks="${FAKE_STATE}/networks"
+volumes="${FAKE_STATE}/volumes"
+mkdir -p "${images}" "${tags}" "${containers}" "${networks}" "${volumes}"
 
 if [[ -n "${FAKE_FOREIGN_CANARY:-}" && ! -e "${FAKE_STATE}/foreign-canary-created" ]]; then
     printf 'id=%s\nproject=elsewhere\nservice=web\nref=nginx:1\nimage=sha256:%s\nstate=running\nexit=0\noneoff=0\n' \
@@ -278,6 +286,10 @@ compose_up() {
         build --file "${compose_dir}/${build_context}/$(model "${svc}" build_dockerfile)" --tag "${ref}" \
             "${compose_dir}/${build_context}"
     done
+    printf 'project=%s\n' "${project}" > "${networks}/${project}_zrok2"
+    for v in ziti-ctrl-data ziti-router-data zrok2-config pg-data rabbitmq-data influx-data; do
+        printf 'project=%s\n' "${project}" > "${volumes}/${project}_${v}"
+    done
     if fake_fails compose-up; then
         echo "dependency failed to start: container zrok2-instance-zrok2-init-1 exited (1)" >&2
         exit 1
@@ -394,6 +406,27 @@ case "${1:-}" in
             rm -f "${f}"
         done
         exit 0 ;;
+    ps|network|volume)
+        # the containers, networks or volumes of a compose project, by its label
+        kind="$1"
+        shift
+        case "${kind} $*" in
+            "ps -a -q --filter label=com.docker.compose.project="*) dir="${containers}" ;;
+            "network ls -q --filter label=com.docker.compose.project="*) dir="${networks}" ;;
+            "volume ls -q --filter label=com.docker.compose.project="*) dir="${volumes}" ;;
+            *) unexpected "${kind}" "$@" ;;
+        esac
+        if fake_fails docker-ls; then
+            echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2
+            exit 1
+        fi
+        want="${*: -1}"
+        want="${want#label=com.docker.compose.project=}"
+        for f in "${dir}"/*; do
+            [[ -f "${f}" && "$(container_field "${f}" project)" == "${want}" ]] || continue
+            if [[ "${kind}" == ps ]]; then container_field "${f}" id; else basename "${f}"; fi
+        done
+        exit 0 ;;
     compose)
         shift ;;
     *)
@@ -432,7 +465,19 @@ cmd="${1:-}"
 shift || true
 case "${cmd}" in
     down)
+        if fake_fails down; then
+            echo "Error response from daemon: error while removing network: network ${project}_zrok2 has active endpoints" >&2
+            exit 1
+        fi
         project_containers 0 | xargs -r rm -f
+        rm -f "${networks}/${project}"_*
+        if [[ " $* " == *" -v "* ]]; then
+            for f in "${volumes}/${project}"_*; do
+                [[ -f "${f}" ]] || continue
+                fake_fails down-keeps-volume && [[ "${f}" == *_pg-data ]] && continue
+                rm -f "${f}"
+            done
+        fi
         exit 0 ;;
     restart)
         fake_command_line
@@ -476,6 +521,13 @@ case "${cmd}" in
                 exit 0 ;;
             "zrok2-controller curl")
                 exit 0 ;;
+            "postgresql psql")
+                if [[ "$(container_field "${containers}/${project}-postgresql-1" state 2>/dev/null)" != running ]]; then
+                    echo "service \"postgresql\" is not running" >&2
+                    exit 1
+                fi
+                fake_inventory
+                exit ;;
             "influxdb influx")
                 token=""
                 while (( $# )); do

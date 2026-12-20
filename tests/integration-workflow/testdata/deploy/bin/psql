@@ -1,0 +1,8 @@
+#!/usr/bin/env bash
+# stands in for psql in the deployment script tests: it answers the controller inventory alone (fake_inventory), as
+# the linux script's postgres session on the instance's database would
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "psql $*"
+fake_inventory

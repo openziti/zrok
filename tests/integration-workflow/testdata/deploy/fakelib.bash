@@ -156,3 +156,49 @@ fake_env_value() {
     local file="$1" key="$2"
     sed -n "s/^${key}=//p" "${file}" 2>/dev/null | tail -n 1
 }
+
+# an installation brings an instance's units, packages and data back: the stopped units, purged packages and removed
+# paths a tear down recorded are forgotten
+fake_installing() { rm -f "${FAKE_STATE}"/stopped-* "${FAKE_STATE}"/purged-* "${FAKE_STATE}/removed"; }
+
+# fake_inventory: answers the controller inventory, the query read from standard input, as psql would print its rows.
+# the session must open read-only and run the inventory, or it is refused. the counts are those of a run whose tests
+# released everything: one canary account and its reserved name, and the bootstrap's frontend and namespace.
+# FAKE_INVENTORY, comma-separated <kind>|<class>|<count>, replaces the count of a kind and class or adds one. FAKE_FAIL
+# 'psql' fails the session as an unreachable database does, and 'psql-partial' leaves the shares and accesses out.
+fake_inventory() {
+    local sql first entry row i found
+    local -a rows=("account|canary|1" "environment|temporary|0" "share|temporary|0" "access|temporary|0"
+                   "frontend|bootstrap|1" "namespace|bootstrap|1" "name|canary-reserved|1")
+    sql="$(cat)"
+    first="${sql%%$'\n'*}"
+    if [[ "${first}" != 'set default_transaction_read_only = on;' || "${sql}" != *"select 'inventory'"* ]]; then
+        echo "ERROR: fake psql: refusing a session that is not the read-only inventory" >&2
+        printf 'psql session opening %s\n' "${first}" >> "${FAKE_STATE}/refused"
+        return 3
+    fi
+    if fake_fails psql; then
+        {
+            echo 'psql: error: connection to server on socket "/var/run/postgresql/.s.PGSQL.5432" failed: No such file or directory'
+            fake_command_line
+        } >&2
+        return 2
+    fi
+    IFS=',' read -ra entries <<< "${FAKE_INVENTORY:-}"
+    for entry in "${entries[@]}"; do
+        found=0
+        for i in "${!rows[@]}"; do
+            if [[ "${rows[i]%|*}" == "${entry%|*}" ]]; then
+                rows[i]="${entry}"
+                found=1
+            fi
+        done
+        (( found )) || rows+=("${entry}")
+    done
+    for row in "${rows[@]}"; do
+        if fake_fails psql-partial && [[ "${row}" == share\|* || "${row}" == access\|* ]]; then
+            continue
+        fi
+        printf 'inventory|%s\n' "${row}"
+    done
+}

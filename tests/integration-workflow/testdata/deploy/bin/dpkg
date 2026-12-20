@@ -4,7 +4,9 @@
 # the build identity of its binary, which the file names on an 'identity=' line or a snapshot version implies.
 # '--verify zrok2' reports the installed binary changed, and exits 0 as dpkg can, under FAKE_FAIL 'verify', and exits 1
 # with nothing to show under 'verify-status'. FAKE_INSTALLED_VERSION, comma-separated <package>=<version>, records
-# another version than the file's, as when something other than the file installed the package.
+# another version than the file's, as when something other than the file installed the package. '--purge' removes the
+# zrok2 packages and, when it names them, the Ziti packages ($FAKE_STATE/purged-openziti); '--install' brings an
+# instance back (fake_installing).
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
@@ -19,6 +21,7 @@ case " $* " in
         fake_fails verify-status && exit 1
         exit 0 ;;
     *" --install "*)
+        fake_installing
         for f in "${args[@]}"; do
             [[ "${f}" == *.deb ]] || continue
             base="$(basename "${f}" .deb)"
@@ -38,7 +41,8 @@ case " $* " in
             fi
         done ;;
     *" --purge "*)
-        rm -f "${FAKE_STATE}"/installed/* ;;
+        rm -f "${FAKE_STATE}"/installed/*
+        [[ " $* " != *" openziti "* ]] || touch "${FAKE_STATE}/purged-openziti" ;;
 esac
 # dpkg's progress, which ends each step with a carriage return only, and a last line without a line break
 printf '(Reading database ... \r(Reading database ... 5%%\r(Reading database ... 100%%\r(Reading database ... 12 files and directories currently installed.)\n'

@@ -3,14 +3,40 @@
 # '${Version}' in the format. a zrok2 package has the version the fake dpkg recorded, or none when it was not
 # installed; FAKE_PKG_STATUS, comma-separated <package>=<status>, leaves one 'unpacked' or with only its
 # 'config-files', and its version still reported, as dpkg does. the Ziti packages are installed at the requested
-# version.
+# version. without a package, '-W -f=<format>' lists every package dpkg knows: the zrok2 ones as the fake dpkg left
+# them, the Ziti ones until dpkg purged them, PostgreSQL and RabbitMQ until apt-get purged them, and influxdb2 and
+# libpq5, which a tear down keeps.
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
 format='${Version}'
+packages=()
 for a in "$@"; do
-    [[ "${a}" == -f=* ]] && format="${a#-f=}"
+    case "${a}" in
+        -f=*) format="${a#-f=}" ;;
+        -*)   ;;
+        *)    packages+=("${a}") ;;
+    esac
 done
+if (( ${#packages[@]} == 0 )); then
+    # list_package <name> <status>
+    list_package() { local out="${format//'${Package}'/$1}"; out="${out//'${Status}'/$2}"; printf '%b' "${out}"; }
+    for p in zrok2 zrok2-controller zrok2-frontend zrok2-metrics-bridge; do
+        if [[ -f "${FAKE_STATE}/installed/${p}" ]]; then list_package "${p}" "install ok installed"
+        else list_package "${p}" "purge ok not-installed"; fi
+    done
+    for p in openziti openziti-controller openziti-router; do
+        if [[ -e "${FAKE_STATE}/purged-openziti" ]]; then list_package "${p}" "purge ok not-installed"
+        else list_package "${p}" "install ok installed"; fi
+    done
+    for p in postgresql postgresql-16 postgresql-client-16 postgresql-common rabbitmq-server; do
+        if [[ -e "${FAKE_STATE}/purged-apt" ]]; then list_package "${p}" "unknown ok not-installed"
+        else list_package "${p}" "install ok installed"; fi
+    done
+    list_package influxdb2 "install ok installed"
+    list_package libpq5 "install ok installed"
+    exit 0
+fi
 pkg="${*: -1}"
 status="install ok installed"
 case "${pkg}" in

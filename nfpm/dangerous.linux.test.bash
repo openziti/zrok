@@ -21,8 +21,9 @@
 #                             --expected-revision, a manual run that does not verify
 #                             which commit they were built from
 #   --keep                    keep the test instance running on exit (for inspection)
-#   --only-clean              tear down a kept instance and exit
+#   --only-clean              tear down a kept instance, verify that it is gone, and exit
 #   --diagnostics             print each service's state, redacted, and exit
+#   --inventory               count what remains on a kept instance's controller, and exit
 #
 # Environment variables:
 #   ZITIPAX_DEB   Override the Debian repo (default: zitipax-openziti-deb-stable)
@@ -57,6 +58,13 @@
 # run with --pkg-dir and without it checks the same deployment, except which commit the packages came from, and says
 # so in its result. Release versioning and packaging are unchanged.
 #
+# Inventory and tear down: --inventory, run once the tests against a kept instance have finished, counts what remains
+# on its controller, read-only from its database, and fails unless every temporary environment, share and access was
+# released and everything else live is a known test fixture or bootstrap resource; an inventory that cannot be read
+# fails as well. Every tear down, --only-clean's and a run's own on exit, then checks that the instance's units are
+# stopped and the packages and directories it removes are gone, and fails when one remains or a removal step failed.
+# The influxdb2 package, its repository and keyring, and the build caches are kept on purpose.
+#
 # Credentials: the script generates the Ziti and zrok2 admin secrets, the database password and InfluxDB
 # credentials it passes to zrok2-bootstrap.bash, and the test account's password, and prints none of them, nor the
 # account tokens it receives. Its own messages pass through redact, which hides each registered credential, Ziti
@@ -86,8 +94,11 @@ Usage: dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [
                             --expected-revision, a manual run that does not verify
                             which commit they were built from
   --keep                    keep the test instance running on exit (for inspection)
-  --only-clean              run cleanup only (tear down a kept instance) and exit
+  --only-clean              run cleanup only (tear down a kept instance), verify
+                            that it is gone, and exit
   --diagnostics             print each service's state, redacted, and exit
+  --inventory               count what remains on a kept instance's controller, and
+                            fail on a temporary resource the tests did not release
 
 State from a prior run is always destroyed at the start. By default, the
 test also cleans up on exit. Use --keep to leave services running for
@@ -350,6 +361,116 @@ check_identity() {
 }
 
 # ============================================================
+# Controller inventory
+# ============================================================
+
+# what the tests leave on the disposable controller once they have finished, read from its database. every
+# temporary environment, share and access must have been released. the test accounts, which no test deletes, and the
+# canary's reserved name, which outlives its share by design, are retained and counted by kind, as are the
+# bootstrap's public frontend and namespace. anything else that is live is unexpected. soft-deleted rows are not live.
+# the query reads counts alone, never an email, token or other value. the store keeps emails in lower case, and
+# PostgreSQL's like is case-sensitive, so the patterns are lower case. it uses only SQL that PostgreSQL and sqlite
+# share, so that it can be tested on the store's own schema without a server; the session that runs it is read-only.
+inventory_sql() {
+    cat <<'SQL'
+select 'inventory', 'account', case
+        when email like 'canary-%@zrok.internal' then 'canary'
+        when email like 'integration-test-%@zrok.internal' then 'python-integration'
+        when email like 'example-%@zrok.internal' then 'python-example'
+        when email like 'integ-testintegration%@zrok.internal' then 'go-integration'
+        when email = 'test@example.com' then 'linux-test'
+        else 'unexpected' end, count(*)
+    from accounts where not deleted group by 3
+union all
+select 'inventory', 'environment', 'temporary', count(*) from environments where not deleted
+union all
+select 'inventory', 'share', 'temporary', count(*) from shares where not deleted
+union all
+select 'inventory', 'access', 'temporary', count(*) from frontends where not deleted and environment_id is not null
+union all
+select 'inventory', 'frontend', case when public_name = 'public' then 'bootstrap' else 'unexpected' end, count(*)
+    from frontends where not deleted and environment_id is null group by 3
+union all
+select 'inventory', 'namespace', case when token = 'public' then 'bootstrap' else 'unexpected' end, count(*)
+    from namespaces where not deleted group by 3
+union all
+select 'inventory', 'name', case
+        when n.reserved and n.name like 'citest-%' and a.email like 'canary-%@zrok.internal' then 'canary-reserved'
+        else 'unexpected' end, count(*)
+    from names n join accounts a on a.id = n.account_id where not n.deleted group by 3;
+SQL
+}
+
+# verify_inventory <command...>: runs the inventory in a read-only session of the command, psql on the instance's
+# database reading from standard input, and shows each count and its verdict in the log and the step summary. it fails
+# when a temporary environment, share or access remains, when anything live is of no known kind, and when the
+# inventory cannot be read in full: a failed query, or no count of environments, shares or accesses.
+verify_inventory() {
+    local _output _status=0 _line _kind _class _count _verdict _failed=0 _found=" " _required
+    local -a _other=()
+    _output="$({ printf 'set default_transaction_read_only = on;\n'; inventory_sql; } | "$@" 2>&1)" || _status=$?
+    summary_line ""
+    summary_line "| controller resource | kind | count | verdict |"
+    summary_line "| --- | --- | --- | --- |"
+    while IFS= read -r _line; do
+        if [[ ! "${_line}" =~ ^inventory[|]([a-z]+)[|]([a-z-]+)[|]([0-9]+)$ ]]; then
+            [[ -z "${_line}" ]] || _other+=("${_line}")
+            continue
+        fi
+        _kind="${BASH_REMATCH[1]}"
+        _class="${BASH_REMATCH[2]}"
+        _count="${BASH_REMATCH[3]}"
+        case "${_kind}/${_class}" in
+            environment/temporary|share/temporary|access/temporary)
+                _found+="${_kind} "
+                _verdict="released"
+                (( _count == 0 )) || _verdict="not released" ;;
+            account/canary|account/python-integration|account/python-example|account/go-integration|account/linux-test)
+                _verdict="retained test account" ;;
+            name/canary-reserved)
+                _verdict="retained: the canary's reserved name" ;;
+            frontend/bootstrap|namespace/bootstrap)
+                _verdict="bootstrap" ;;
+            *)
+                _verdict="unexpected" ;;
+        esac
+        if [[ "${_verdict}" == "not released" || "${_verdict}" == unexpected ]]; then
+            _failed=1
+            log_error "inventory: ${_kind} '${_class}': ${_count} (${_verdict})"
+        else
+            log_info "inventory: ${_kind} '${_class}': ${_count} (${_verdict})"
+        fi
+        summary_line "| ${_kind} | ${_class} | ${_count} | ${_verdict} |"
+    done <<< "${_output}"
+    if (( ${#_other[@]} )); then
+        log_info "the inventory session also printed:"
+        printf '%s\n' "${_other[@]}" | redact_stream >&2
+    fi
+    if (( _status )); then
+        log_error "the inventory could not be obtained: the query failed (exit ${_status})"
+        _failed=2
+    fi
+    for _required in environment share access; do
+        if [[ "${_found}" != *" ${_required} "* ]]; then
+            log_error "the inventory could not be obtained in full: it has no ${_required} count"
+            _failed=2
+        fi
+    done
+    case "${_failed}" in
+        0)
+            log_pass "every temporary environment, share and access was released; only retained test fixtures and bootstrap resources remain"
+            return 0 ;;
+        1)
+            summary_line ""
+            summary_line "**Unexpected resources remain on the controller.**" ;;
+        *)
+            summary_line ""
+            summary_line "**The controller inventory could not be obtained.**" ;;
+    esac
+    return 1
+}
+
+# ============================================================
 # Utilities
 # ============================================================
 
@@ -539,10 +660,26 @@ wait_for_dpkg_lock() {
     done
 }
 
+# the units an instance runs, which the tear down stops
+INSTANCE_UNITS=(zrok2-metrics-bridge zrok2-frontend zrok2-controller ziti-router ziti-controller
+                rabbitmq-server postgresql influxdb)
+
+# the packages the tear down purges, as purge_packages names them, matched whole
+PURGED_PACKAGES='^(zrok2(-metrics-bridge|-metrics|-frontend|-controller|-agent)?|openziti(-router|-controller)?|rabbitmq-server.*|postgresql.*)$'
+
+# the data and configuration the tear down removes. the influxdb2 package and the InfluxData repository and keyring
+# are kept, so that a rerun need not fetch them again, as are the build's caches.
+PURGED_PATHS=(/var/lib/ziti-controller /var/lib/private/ziti-controller
+              /var/lib/ziti-router /var/lib/private/ziti-router
+              /var/lib/zrok2-controller /var/lib/zrok2-frontend
+              /var/lib/influxdb /var/lib/influxdb2
+              /var/lib/rabbitmq /var/lib/postgresql
+              /etc/zrok2 /etc/influxdb /etc/influxdb2
+              /root/.influxdbv2 /root/.zrok2)
+
 # Stop all services that may have been started by a prior run.
 stop_services() {
-    for _svc in zrok2-metrics-bridge zrok2-frontend zrok2-controller ziti-router ziti-controller \
-                rabbitmq-server postgresql influxdb; do
+    for _svc in "${INSTANCE_UNITS[@]}"; do
         sudo systemctl stop "${_svc}" 2>/dev/null || true
     done
 }
@@ -550,27 +687,91 @@ stop_services() {
 # Remove all packages, data dirs, repos, and keyrings from a prior run.
 # On failure: returns non-zero so the caller can decide whether to abort.
 purge_packages() {
-    wait_for_dpkg_lock
+    local _status=0
+    wait_for_dpkg_lock || return
     sudo dpkg --purge zrok2-metrics-bridge zrok2-metrics zrok2-frontend zrok2-controller zrok2-agent zrok2 2>/dev/null \
         | redact_stream || true
     sudo dpkg --purge openziti-router openziti-controller openziti 2>/dev/null | redact_stream || true
     # Keep influxdb2 installed to avoid re-downloading from the slow InfluxData
     # repo on every run. Its data dirs are purged in purge_data() so each run
     # starts with a clean database.
-    redacted sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'rabbitmq-server*' 'postgresql*'
-    redacted sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove -y
+    redacted sudo DEBIAN_FRONTEND=noninteractive apt-get purge -y 'rabbitmq-server*' 'postgresql*' || _status=$?
+    redacted sudo DEBIAN_FRONTEND=noninteractive apt-get autoremove -y || _status=$?
+    return "${_status}"
 }
 
+# removes the instance's data and configuration; returns non-zero when rm reports a failure
 purge_data() {
+    local _status=0
     # Keep influxdata repo/keyring so re-runs don't need to re-add them
-    sudo rm -rf /var/lib/ziti-controller /var/lib/private/ziti-controller \
-           /var/lib/ziti-router /var/lib/private/ziti-router \
-           /var/lib/zrok2-controller /var/lib/zrok2-frontend \
-           /var/lib/influxdb /var/lib/influxdb2 \
-           /var/lib/rabbitmq /var/lib/postgresql \
-           /etc/zrok2 /etc/influxdb /etc/influxdb2 \
-           /root/.influxdbv2 /root/.zrok2 2>/dev/null || true
+    redacted sudo rm -rf "${PURGED_PATHS[@]}" || _status=$?
     sudo systemctl daemon-reload 2>/dev/null || true
+    return "${_status}"
+}
+
+# verify_teardown: whether the instance is gone: each of its units stopped, each package purge_packages names purged
+# (removed with only its configuration kept is not enough), and each path purge_data names absent. the kept influxdb2
+# package, repository, keyring and caches are not checked. a state that cannot be read counts as not gone.
+verify_teardown() {
+    local _failed=0 _unit _state _packages _remaining _path
+    for _unit in "${INSTANCE_UNITS[@]}"; do
+        _state="$(systemctl is-active "${_unit}" 2>/dev/null)" || true
+        case "${_state}" in
+            inactive|failed) ;;
+            *)
+                log_error "the unit '${_unit}' is '${_state:-unknown}' after the tear down, not stopped"
+                summary_line "- unit \`${_unit}\` after the tear down: ${_state:-unknown}"
+                _failed=1 ;;
+        esac
+    done
+    # shellcheck disable=SC2016
+    if ! _packages="$(dpkg-query -W -f='${Package} ${Status}\n' 2>&1)"; then
+        log_error "could not list the packages, so their removal is not shown:"
+        redact_stream <<< "${_packages}" >&2
+        summary_line "- packages after the tear down: could not be listed"
+        _failed=1
+    else
+        _remaining="$(awk -v purged="${PURGED_PACKAGES}" '$1 ~ purged && $NF != "not-installed" { print $1 " (" $2 " " $3 " " $4 ")" }' \
+            <<< "${_packages}")"
+        if [[ -n "${_remaining}" ]]; then
+            log_error "packages remain after the tear down:"
+            redact_stream <<< "${_remaining}" >&2
+            summary_line "- packages after the tear down: $(wc -l <<< "${_remaining}") remain"
+            _failed=1
+        fi
+    fi
+    for _path in "${PURGED_PATHS[@]}"; do
+        if ! sudo test ! -e "${_path}"; then
+            log_error "'${_path}' remains after the tear down, or could not be checked"
+            summary_line "- \`${_path}\` after the tear down: remains, or could not be checked"
+            _failed=1
+        fi
+    done
+    if (( _failed )); then
+        summary_line ""
+        summary_line "**The tear down is not verified.**"
+        return 1
+    fi
+    log_pass "every unit is stopped, and no package or data directory of the instance remains (influxdb2, its repository and the caches are kept)"
+    summary_line "- after the tear down: every unit stopped, no package or data directory of the instance remains"
+}
+
+# teardown: stops the instance, purges its packages and removes its data, then verifies that it is gone. it fails
+# when a step reports a failure or anything of the instance remains, and reports either.
+teardown() {
+    local _status=0
+    stop_services
+    purge_packages || _status=$?
+    purge_data || _status=$?
+    (( ! _status )) || log_error "the tear down failed (exit ${_status})"
+    verify_teardown || _status=1
+    return "${_status}"
+}
+
+# inventory_query: a psql session on the instance's database, as its postgres superuser, reading from standard input.
+# the bootstrap names the database zrok2 unless ZROK2_DB_NAME is set, which this script never sets.
+inventory_query() {
+    (cd / && sudo -u postgres psql -X -q -w -A -t -v ON_ERROR_STOP=1 -d zrok2)
 }
 
 # Pre-test cleanup: must succeed or the test cannot proceed.
@@ -597,9 +798,11 @@ cleanup_on_exit() {
         log_info "keeping test instance (--keep); run with --only-clean to tear down"
     else
         log_section "Cleanup (on exit)"
-        stop_services
-        purge_packages 2>/dev/null || true
-        purge_data
+        if ! teardown && (( _exit_code == 0 )); then
+            # an earlier failure stays the one reported; the tear down's own is shown above
+            _exit_code=1
+            _fail_summary="the tear down failed or left the instance behind"
+        fi
     fi
     if ! remove_temp_paths; then
         log_error "could not remove the run's temporary files: ${_temp_paths[*]}"
@@ -665,8 +868,11 @@ Usage: dangerous.linux.test.bash --ziti-version <version> [--source-dir <dir>] [
                             --expected-revision, a manual run that does not verify
                             which commit they were built from
   --keep                    keep the test instance running on exit (for inspection)
-  --only-clean              run cleanup only (tear down a kept instance) and exit
+  --only-clean              run cleanup only (tear down a kept instance), verify
+                            that it is gone, and exit
   --diagnostics             print each service's state, redacted, and exit
+  --inventory               count what remains on a kept instance's controller, and
+                            fail on a temporary resource the tests did not release
 
 State from a prior run is always destroyed at the start. By default, the
 test also cleans up on exit. Use --keep to leave services running for
@@ -682,6 +888,7 @@ EXPECTED_REVISION=""
 PKG_DIR_ARG=""
 ONLY_CLEAN=0
 DIAGNOSTICS=0
+INVENTORY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --ziti-version)      ZITI_VERSION="$2"; shift 2 ;;
@@ -691,6 +898,7 @@ while [[ $# -gt 0 ]]; do
         --keep)              KEEP=1; shift ;;
         --only-clean)        ONLY_CLEAN=1; shift ;;
         --diagnostics)       DIAGNOSTICS=1; shift ;;
+        --inventory)         INVENTORY=1; shift ;;
         *)                   usage ;;
     esac
 done
@@ -709,10 +917,23 @@ fi
 if (( ONLY_CLEAN )); then
     trap - EXIT ERR  # cleanup is intentional here; don't double-run it on exit
     log_section "Cleanup only"
-    stop_services
-    purge_packages 2>/dev/null || true
-    purge_data
+    if ! teardown; then
+        log_fail "dangerous.linux.test: cleanup FAILED"
+        exit 1
+    fi
     log_info "cleanup complete"
+    exit 0
+fi
+
+# read-only, and run after the tests: what they left on the kept instance's controller. its result is the step's.
+if (( INVENTORY )); then
+    trap - EXIT ERR
+    log_section "Controller inventory"
+    collect_config_secrets
+    if ! verify_inventory inventory_query; then
+        log_fail "dangerous.linux.test: inventory FAILED"
+        exit 1
+    fi
     exit 0
 fi
 

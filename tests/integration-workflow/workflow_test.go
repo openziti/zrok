@@ -18,6 +18,8 @@ import (
 
 type workflowStep struct {
 	Name  string         `dd:"name"`
+	ID    string         `dd:"id"`
+	If    string         `dd:"if"`
 	Run   string         `dd:"run"`
 	Shell string         `dd:"shell"`
 	Env   map[string]any `dd:"env"`

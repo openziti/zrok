@@ -1,7 +1,19 @@
 #!/usr/bin/env bash
-# stands in for apt-get in the deployment script tests; it installs and removes nothing
+# stands in for apt-get in the deployment script tests; it installs and removes nothing. 'purge' records that the
+# PostgreSQL and RabbitMQ packages are gone ($FAKE_STATE/purged-apt), unless FAKE_FAIL 'apt-purge' fails it, and
+# 'install' brings an instance back (fake_installing).
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
 fake_record "apt-get $*"
 fake_command_line
+case " $* " in
+    *" purge "*)
+        if fake_fails apt-purge; then
+            echo "E: Sub-process /usr/bin/dpkg returned an error code (1)" >&2
+            exit 100
+        fi
+        touch "${FAKE_STATE}/purged-apt" ;;
+    *" install "*)
+        fake_installing ;;
+esac

@@ -63,7 +63,7 @@ const earlierJournal = "Jan 01 00:16:40 runner fake[1]: earlier instance: creden
 // containers, journals, processes or network. base64 and sleep are among them because the tests depend on their fakes:
 // the real base64 would make generated secrets that no check could recognize.
 var hostCommands = []string{"apt-get", "base64", "curl", "docker", "dpkg", "dpkg-deb", "dpkg-query", "fuser", "goreleaser", "influx",
-	"journalctl", "nc", "node", "npm", "rabbitmqctl", "sleep", "sudo", "systemctl", "ziti", "zrok2"}
+	"journalctl", "nc", "node", "npm", "psql", "rabbitmqctl", "sleep", "sudo", "systemctl", "ziti", "zrok2"}
 
 // hostFakes describes the fakes a deployment script must reach in place of the host's commands
 type hostFakes struct {
@@ -700,6 +700,10 @@ func dockerPassed(teardowns int) func(t *testing.T, r *deployRepo, res deployRun
 		if kept := teardowns < 2; kept != (err == nil) {
 			t.Errorf("the canary's container remains: %t, want %t", err == nil, kept)
 		}
+		// a run's own tear down is verified, as --only-clean's is
+		if teardowns == 2 {
+			dockerTornDown(t, r, res)
+		}
 	}
 }
 
@@ -1130,6 +1134,10 @@ func linuxPassed(purges int) func(t *testing.T, r *deployRepo, res deployRun) {
 		if n := strings.Count(r.calls(t), linuxPurge); n != purges {
 			t.Errorf("the instance was purged %d times, want %d", n, purges)
 		}
+		// a run's own tear down is verified, as --only-clean's is
+		if purges == 2 {
+			linuxTornDown(t, r, res)
+		}
 	}
 }
 
@@ -1516,6 +1524,24 @@ func (r *deployRepo) runJobStep(t *testing.T, s workflowStep, opts deployOpts, o
 	return res, append(slices.Clone(opts.masked), res.registered...)
 }
 
+// inventoryStepPlaced checks that the inventory runs after the deployment and every test step, before the tear down,
+// and whenever the deployment succeeded, a failed test or not, unless the run was cancelled
+func inventoryStepPlaced(t *testing.T, job string, deploy, inventory, teardown workflowStep, tests ...string) {
+	t.Helper()
+	at := stepIndex(t, job, inventory.Name)
+	for _, before := range append([]string{deploy.Name}, tests...) {
+		if stepIndex(t, job, before) > at {
+			t.Errorf("the inventory runs before '%s'", before)
+		}
+	}
+	if stepIndex(t, job, teardown.Name) < at {
+		t.Errorf("the inventory runs after the tear down")
+	}
+	if deploy.ID != "deploy" || inventory.If != "${{ !cancelled() && steps.deploy.outcome == 'success' }}" {
+		t.Errorf("the inventory runs on '%s', with the deployment step's id '%s'", oneLine(inventory.If), oneLine(deploy.ID))
+	}
+}
+
 func stepIndex(t *testing.T, job, name string) int {
 	t.Helper()
 	wf, err := dd.NewFromYAML[integrationWorkflow](filepath.Join(repoRoot(t), ".github", "workflows", "integration-tests.yml"))
@@ -1540,9 +1566,11 @@ func TestDockerComposeJob(t *testing.T) {
 	python := loadStep(t, "docker-compose", "Run Python SDK integration tests")
 	dump := loadStep(t, "docker-compose", "Show stack status on failure")
 	teardown := loadStep(t, "docker-compose", "Tear down")
+	inventory := loadStep(t, "docker-compose", "Inventory the controller")
 	if stepIndex(t, "docker-compose", dump.Name) > stepIndex(t, "docker-compose", teardown.Name) {
 		t.Errorf("the diagnostics step runs after the tear down")
 	}
+	inventoryStepPlaced(t, "docker-compose", start, inventory, teardown, "Run Python SDK integration tests", "Run Python SDK example tests")
 
 	t.Run("credential handoff", func(t *testing.T) {
 		t.Parallel()
@@ -1564,6 +1592,16 @@ func TestDockerComposeJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertContains(t, string(data), "token_sha256="+digest(generated(1)))
+		// what the tests left is counted before the tear down, which then shows the stack gone
+		if res, masks = r.runJobStep(t, inventory, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Fatalf("the inventory step failed with status %d", res.status)
+		}
+		assertContains(t, res.stderr, inventoryPassed...)
+		inventoryReported(t, r, res)
+		if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Fatalf("the tear down failed with status %d", res.status)
+		}
+		dockerTornDown(t, r, res)
 	})
 
 	// the step passes github.sha as the expected revision: a checkout of another commit fails it
@@ -1609,9 +1647,11 @@ func TestLinuxDeployJob(t *testing.T) {
 	gostep := loadStep(t, "linux-deploy", "Run Go SDK integration tests")
 	dump := loadStep(t, "linux-deploy", "Show unit status on failure")
 	teardown := loadStep(t, "linux-deploy", "Tear down Linux instance")
+	inventory := loadStep(t, "linux-deploy", "Inventory the controller")
 	if stepIndex(t, "linux-deploy", dump.Name) > stepIndex(t, "linux-deploy", teardown.Name) {
 		t.Errorf("the diagnostics step runs after the tear down, which removes the configuration it reads")
 	}
+	inventoryStepPlaced(t, "linux-deploy", deploy, inventory, teardown, "Run Go SDK integration tests")
 
 	t.Run("credential handoff", func(t *testing.T) {
 		t.Parallel()
@@ -1629,7 +1669,7 @@ func TestLinuxDeployJob(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		res, _ = r.runJobStep(t, gostep, deployOpts{masked: masks}, map[string]string{
+		res, masks = r.runJobStep(t, gostep, deployOpts{masked: masks}, map[string]string{
 			"ZROK2_CTRL_CONFIG": filepath.Join(r.etc, "ctrl.yml"), "FAKE_GO": "pass", "FAKE_GO_RECORDINGS": recordings})
 		if res.status != 0 {
 			t.Fatalf("the go step failed with status %d", res.status)
@@ -1639,6 +1679,15 @@ func TestLinuxDeployJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertContains(t, string(data), "token_sha256="+digest(generated(2)))
+		if res, masks = r.runJobStep(t, inventory, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Fatalf("the inventory step failed with status %d", res.status)
+		}
+		assertContains(t, res.stderr, inventoryPassed...)
+		inventoryReported(t, r, res)
+		if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Fatalf("the tear down failed with status %d", res.status)
+		}
+		linuxTornDown(t, r, res)
 	})
 
 	t.Run("a checkout other than github.sha", func(t *testing.T) {
@@ -2143,7 +2192,7 @@ func TestCandidateIdentityMatches(t *testing.T) {
 		}
 		s := string(data)
 		i := strings.Index(s, "# ============================================================\n# Candidate identity\n")
-		j := strings.Index(s, "# ============================================================\n# Utilities")
+		j := strings.Index(s, "# ============================================================\n# Controller inventory\n")
 		if i < 0 || j < i {
 			t.Fatalf("%s has no candidate identity block", path)
 		}
