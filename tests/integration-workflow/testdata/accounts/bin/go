@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# stands in for go in the account scenario step's tests. it records its arguments and what it was given in
+# $FAKE_STATE: the scenario's settings, copies of the sink's files, and whether the drop-in was installed while it
+# ran; it adds a line to the scenario's report, and replays the go test -json recording FAKE_GO names.
+set -o errexit -o nounset -o pipefail
+{
+    echo "args=$*"
+    env | grep -E '^(ZROK2_ACCOUNTS_[A-Z_]+|ZROK2_API_ENDPOINT|ZROK2_FRONTEND_PORT)=' | sort
+    if [[ -f "${FAKE_ROOT}/systemd/account-scenario.conf" ]]; then echo "dropin=present"; else echo "dropin=absent"; fi
+    if [[ -e "$(dirname "${ZROK2_ACCOUNTS_SMTP_CA}")/ca.key" ]]; then echo "ca_key=present"; else echo "ca_key=absent"; fi
+} > "${FAKE_STATE}/go.env"
+cp "${ZROK2_ACCOUNTS_SMTP_CA}" "${FAKE_STATE}/ca.pem"
+cp "${ZROK2_ACCOUNTS_SMTP_CERT}" "${FAKE_STATE}/server.pem"
+cp "${ZROK2_ACCOUNTS_SMTP_KEY}" "${FAKE_STATE}/server.key"
+echo "TestAccountScenario/bandwidth_warning: the warning reports received '12.3 kB', sent '4.2 MB', total '4.2 MB'" \
+    >> "${ZROK2_ACCOUNTS_REPORT}"
+mode="${FAKE_GO:-pass}"
+# the recordings were made with a synthetic admin token, which this scenario is never given, so it is replaced
+sed 's|SYNTHETIC+admin/token=Qx7wz9|recorded-admin-token|g' "${FAKE_GO_RECORDINGS}/${mode}.jsonl"
+exit "$(cat "${FAKE_GO_RECORDINGS}/${mode}.status")"

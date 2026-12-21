@@ -19,6 +19,7 @@ on:  # yamllint disable-line rule:truthy
       - '.goreleaser-linux-amd64.yml'
       - '.github/workflows/integration-tests.yml'
       - 'tests/integration-workflow/**'
+      - 'tests/account-scenario/**'
   push:
     branches: [main]
     paths:
@@ -29,6 +30,7 @@ on:  # yamllint disable-line rule:truthy
       - 'nfpm/**'
       - '.goreleaser-linux-amd64.yml'
       - 'tests/integration-workflow/**'
+      - 'tests/account-scenario/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -275,6 +277,19 @@ jobs:
           go test ./sdk/golang/sdk/... -run Integration -count=1 -json > "${RESULTS}" || status=$?
           python3 tests/integration-workflow/check-results.py --format gotest --exit-status "${status}" \
             --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
+
+      # registration, password reset and a bandwidth warning, end to end through the controller's own mail. the
+      # script points the kept controller at a local SMTP sink, which it alone is told to trust, opens invitations and
+      # sets a warning-only bandwidth threshold, then runs the scenario: it captures each message, uses the delivered
+      # links, and sends real traffic through a share of the registered account until the limits agent warns. the
+      # synthetic account is retained, as the inventory's scenario class; its environment and share are released.
+      - name: Run account and mail scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/account-scenario.json
+        run: bash tests/account-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 12
 
       # as in the docker job: what the canary and the tests left on the controller, read-only from its database
       - name: Inventory the controller

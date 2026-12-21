@@ -2,7 +2,9 @@
 //
 // the server offers STARTTLS with a certificate issued by a test certificate authority. the senders under test
 // build their own TLS configuration and verify against the system roots, so Main points SSL_CERT_FILE at that
-// authority before any test runs. platforms whose verifier ignores SSL_CERT_FILE skip the tests that need it.
+// authority before any test runs. platforms whose verifier ignores SSL_CERT_FILE skip the tests that need it. a
+// sender in another process, such as a running controller, cannot be given that authority; Options.Certificate
+// presents one issued by an authority the sender was given instead.
 package smtptest
 
 import (
@@ -39,6 +41,13 @@ type Options struct {
 	// Username and Password are the only credentials AUTH PLAIN accepts. MAIL is refused before a successful AUTH.
 	Username string
 	Password string
+
+	// Address is where the server listens; empty is a free port on the loopback interface.
+	Address string
+
+	// Certificate, when set, is presented instead of one the test authority issues, so that a client running
+	// outside the test process can be given the authority it trusts. Main is then not required.
+	Certificate *tls.Certificate
 }
 
 // Command is one command line the server received.
@@ -106,30 +115,38 @@ func run(m *testing.M) (int, error) {
 	return m.Run(), nil
 }
 
-// Start runs a server on the loopback interface until the test ends.
+// Start runs a server, on the loopback interface unless Options.Address says otherwise, until the test ends.
 func Start(t *testing.T, opts Options) *Server {
 	t.Helper()
-	switch runtime.GOOS {
-	case "darwin", "ios", "windows":
-		t.Skipf("the certificate verifier on '%v' ignores SSL_CERT_FILE", runtime.GOOS)
-	}
-	if trusted == nil {
-		t.Fatal("smtptest.Main must run from the package's TestMain")
-	}
-
-	issuer := trusted
-	if opts.UntrustedCertificate {
+	var cert tls.Certificate
+	if opts.Certificate != nil {
+		cert = *opts.Certificate
+	} else {
+		switch runtime.GOOS {
+		case "darwin", "ios", "windows":
+			t.Skipf("the certificate verifier on '%v' ignores SSL_CERT_FILE", runtime.GOOS)
+		}
+		if trusted == nil {
+			t.Fatal("smtptest.Main must run from the package's TestMain")
+		}
+		issuer := trusted
+		if opts.UntrustedCertificate {
+			var err error
+			if issuer, err = newAuthority("zrok smtptest untrusted authority"); err != nil {
+				t.Fatal(err)
+			}
+		}
 		var err error
-		if issuer, err = newAuthority("zrok smtptest untrusted authority"); err != nil {
+		if cert, err = issuer.issue(net.IPv4(127, 0, 0, 1)); err != nil {
 			t.Fatal(err)
 		}
 	}
-	cert, err := issuer.issue(net.IPv4(127, 0, 0, 1))
-	if err != nil {
-		t.Fatal(err)
-	}
 
-	listener, err := net.Listen("tcp", "127.0.0.1:0")
+	address := opts.Address
+	if address == "" {
+		address = "127.0.0.1:0"
+	}
+	listener, err := net.Listen("tcp", address)
 	if err != nil {
 		t.Fatal(err)
 	}

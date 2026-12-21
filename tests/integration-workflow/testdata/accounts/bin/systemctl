@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# stands in for systemctl in the account scenario step's tests. a restart snapshots what the controller would start
+# with: the installed configuration and the drop-in. FAKE_FAIL=restart makes the restart fail.
+set -o errexit -o nounset -o pipefail
+printf 'systemctl %s\n' "$*" >> "${FAKE_STATE}/calls"
+case "${1:-}" in
+    daemon-reload) exit 0 ;;
+    restart)
+        [[ "${2:-}" == zrok2-controller ]] || { echo "fake systemctl: unexpected unit '${2:-}'" >&2; exit 64; }
+        if [[ "${FAKE_FAIL:-}" == restart ]]; then
+            echo "Job for zrok2-controller.service failed because the control process exited with error code." >&2
+            exit 1
+        fi
+        cp "${FAKE_ROOT}/etc/zrok2/ctrl.yml" "${FAKE_STATE}/ctrl.yml.at-restart"
+        cp "${FAKE_ROOT}/systemd/account-scenario.conf" "${FAKE_STATE}/dropin.at-restart"
+        exit 0 ;;
+    show)
+        printf 'ActiveState=active\nSubState=running\nResult=success\nExecMainStatus=0\n' ;;
+    *)
+        echo "fake systemctl: '$*' is not modelled" >&2
+        exit 64 ;;
+esac
