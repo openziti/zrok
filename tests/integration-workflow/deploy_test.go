@@ -1469,6 +1469,7 @@ var deployExpressions = map[string]string{
 	"${{ vars.ZITI_TEST_REPO }}":                                 "",
 	"${{ vars.ZITIPAX_DEB }}":                                    "",
 	"${{ vars.ZITIPAX_RPM }}":                                    "",
+	"${{ inputs.recovery && 'true' || 'false' }}":                "false",
 }
 
 // runJobStep runs a workflow step's script in the scratch checkout as a runner does: with its shell, its env, and
@@ -1568,10 +1569,15 @@ func TestDockerComposeJob(t *testing.T) {
 	dump := loadStep(t, "docker-compose", "Show stack status on failure")
 	teardown := loadStep(t, "docker-compose", "Tear down")
 	inventory := loadStep(t, "docker-compose", "Inventory the controller")
+	scenarios := loadStep(t, "docker-compose", "Run end-to-end scenarios")
 	if stepIndex(t, "docker-compose", dump.Name) > stepIndex(t, "docker-compose", teardown.Name) {
 		t.Errorf("the diagnostics step runs after the tear down")
 	}
-	inventoryStepPlaced(t, "docker-compose", start, inventory, teardown, "Run Python SDK integration tests", "Run Python SDK example tests")
+	inventoryStepPlaced(t, "docker-compose", start, inventory, teardown, "Run Python SDK integration tests", "Run Python SDK example tests",
+		scenarios.Name)
+	if stepIndex(t, "docker-compose", scenarios.Name) < stepIndex(t, "docker-compose", "Run Python SDK example tests") {
+		t.Errorf("the scenarios run before the python examples")
+	}
 
 	t.Run("credential handoff", func(t *testing.T) {
 		t.Parallel()
@@ -1593,12 +1599,35 @@ func TestDockerComposeJob(t *testing.T) {
 			t.Fatal(err)
 		}
 		assertContains(t, string(data), "token_sha256="+digest(generated(1)))
+		// the scenarios, without the recovery a push does not ask for
+		if res, _ = r.runJobStep(t, scenarios, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Fatalf("the scenarios step failed with status %d", res.status)
+		}
+		assertContains(t, res.stderr, append(scenariosPassed, "the recovery scenario is not run: it takes --recovery")...)
 		// what the tests left is counted before the tear down, which then shows the stack gone
 		if res, masks = r.runJobStep(t, inventory, deployOpts{masked: masks}, nil); res.status != 0 {
 			t.Fatalf("the inventory step failed with status %d", res.status)
 		}
 		assertContains(t, res.stderr, inventoryPassed...)
 		inventoryReported(t, r, res)
+		if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
+			t.Fatalf("the tear down failed with status %d", res.status)
+		}
+		dockerTornDown(t, r, res)
+	})
+
+	// a manual dispatch with 'recovery' runs the recovery scenario too
+	t.Run("a dispatch with recovery", func(t *testing.T) {
+		t.Parallel()
+		r := newDeployRepo(t)
+		res, masks := r.runJobStep(t, start, deployOpts{}, nil)
+		if res.status != 0 {
+			t.Fatalf("the deployment step failed with status %d", res.status)
+		}
+		if res, _ = r.runJobStep(t, scenarios, deployOpts{masked: masks}, map[string]string{"RECOVERY": "true"}); res.status != 0 {
+			t.Fatalf("the scenarios step failed with status %d", res.status)
+		}
+		assertContains(t, res.stderr, recoveryPassed...)
 		if res, _ = r.runJobStep(t, teardown, deployOpts{masked: masks}, nil); res.status != 0 {
 			t.Fatalf("the tear down failed with status %d", res.status)
 		}

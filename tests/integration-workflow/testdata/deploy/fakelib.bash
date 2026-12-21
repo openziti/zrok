@@ -172,6 +172,11 @@ fake_inventory() {
                    "frontend|bootstrap|1" "namespace|bootstrap|1" "name|canary-reserved|1")
     sql="$(cat)"
     first="${sql%%$'\n'*}"
+    if [[ "${first}" == 'set default_transaction_read_only = on;' && "${sql}" == *"select 'scenario'"* \
+            && "${sql}" != *"select 'inventory'"* ]]; then
+        fake_scenario_query "${sql}"
+        return
+    fi
     if [[ "${first}" != 'set default_transaction_read_only = on;' || "${sql}" != *"select 'inventory'"* ]]; then
         echo "ERROR: fake psql: refusing a session that is not the read-only inventory" >&2
         printf 'psql session opening %s\n' "${first}" >> "${FAKE_STATE}/refused"
@@ -202,3 +207,151 @@ fake_inventory() {
         printf 'inventory|%s\n' "${row}"
     done
 }
+
+# ---- the scenarios' world ------------------------------------------------------
+#
+# what the end-to-end scenarios (dangerous.docker.test.bash --scenarios) act on, kept in $FAKE_STATE/world: the
+# controller's accounts, environments, shares, accesses, reserved names and frontend mappings; the dynamic frontend's
+# own map, its log and its AMQP subscription; the broker's scenario user; and the usage each share carried. the fake
+# zrok2, curl and docker share it. the frontend learns a mapping change over AMQP only while it is subscribed, and
+# otherwise from a full reconciliation, which runs whenever its log is read once its reconciliation interval is set.
+#
+#   FAKE_FAIL  private-corrupt (the access delivers other bytes), named-misrouted (a 'named' host serves another share),
+#              share-not-released and access-not-released (stopped, they stay live on the controller), metrics-unrelated
+#              (InfluxDB holds only another share's usage, and answers with it whatever the filter), metrics-misattributed
+#              (the backend's usage is tagged with another environment), metrics-thin (a few bytes of usage),
+#              frontend-config (the frontend configuration cannot be changed), broker-close-ignored (closing the
+#              frontend's connection has no effect), amqp-leaks (mapping changes reach the frontend without a
+#              subscription), no-reconnect (the frontend never resubscribes after the interruption), no-reconcile
+#              (it never reconciles), reconcile-drops-only (its reconciliation drops, but adds and replaces nothing),
+#              frontend-restarts (its process restarts when the subscription is restored)
+
+FAKE_ZONE="zrok.127.0.0.1.sslip.io"
+# a frontend token as controller.CreateToken makes them: 12 characters, mixed case
+FAKE_FRONTEND_TOKEN="qR7xLm2KpZ9w"
+
+fake_world() {
+    W="${FAKE_STATE}/world"
+    [[ -d "${W}" ]] && return 0
+    mkdir -p "${W}"/{accounts,envs,shares,ctrl,fe,accesses,names,xfer}
+    : > "${W}/frontend.log"
+    printf 'guest' > "${W}/frontend-user"
+    : > "${W}/subscribed"
+}
+
+# the frontend's log, as dl writes it to a container's output: one JSON object a line
+fake_frontend_log() { printf '{"time":"2026-01-01T00:00:00Z","level":"INFO","msg":"%s"}\n' "$1" >> "${W}/frontend.log"; }
+
+fake_home_key() { fake_digest "${HOME}" | cut -c1-16; }
+
+# fake_publish <bind|unbind> <host> [<token>]: the controller's publication of a mapping change, which the frontend
+# applies only while it is subscribed
+fake_publish() {
+    [[ -e "${W}/subscribed" ]] || fake_fails amqp-leaks || return 0
+    if [[ "$1" == bind ]]; then
+        printf '%s' "$3" > "${W}/fe/$2"
+        fake_frontend_log "added mapping: '$2' -> '$3'"
+    else
+        rm -f "${W}/fe/$2"
+        fake_frontend_log "removed mapping: '$2'"
+    fi
+}
+
+# fake_frontend_tick: the frontend's subscriber, which reconnects whenever it is down, and is refused while its broker
+# user has no permissions
+fake_frontend_tick() {
+    [[ -e "${W}/subscribed" ]] && return 0
+    if [[ -e "${W}/permitted" ]] && ! { fake_fails no-reconnect && [[ -e "${W}/was-cleared" ]]; }; then
+        : > "${W}/subscribed"
+        fake_frontend_log "connected to amqp broker, consuming messages for frontend '${FAKE_FRONTEND_TOKEN}'"
+    else
+        fake_frontend_log "connecting to amqp broker at 'amqp://$(cat "${W}/frontend-user"):$(cat "${W}/broker-password" 2>/dev/null)@rabbitmq:5672'"
+        fake_frontend_log "failed to connect to amqp broker: Exception (403) Reason: \\\"no access to this vhost\\\""
+    fi
+}
+
+# fake_reconcile: the frontend's full reconciliation against the controller's mappings
+fake_reconcile() {
+    local f host total=0 added=0 replaced=0 dropped=0
+    [[ -e "${W}/reconcile-interval" ]] && ! fake_fails no-reconcile || return 0
+    for f in "${W}"/fe/*; do
+        [[ -f "${f}" ]] || continue
+        host="$(basename "${f}")"
+        if [[ ! -f "${W}/ctrl/${host}" ]]; then
+            fake_frontend_log "reconcile dropped mapping '${host}' ('$(cat "${f}")' -> none)"
+            rm -f "${f}"
+            dropped=$(( dropped + 1 ))
+        fi
+    done
+    for f in "${W}"/ctrl/*; do
+        [[ -f "${f}" ]] || continue
+        total=$(( total + 1 ))
+        host="$(basename "${f}")"
+        fake_fails reconcile-drops-only && continue
+        if [[ ! -f "${W}/fe/${host}" ]]; then
+            cp "${f}" "${W}/fe/${host}"
+            fake_frontend_log "reconcile added mapping '${host}' (none -> '$(cat "${f}")')"
+            added=$(( added + 1 ))
+        elif [[ "$(cat "${W}/fe/${host}")" != "$(cat "${f}")" ]]; then
+            fake_frontend_log "reconcile replaced mapping '${host}' ('$(cat "${W}/fe/${host}")' id '1' -> '$(cat "${f}")' id '2')"
+            cp "${f}" "${W}/fe/${host}"
+            replaced=$(( replaced + 1 ))
+        fi
+    done
+    fake_frontend_log "reconciled '${total}' mappings: '${added}' added, '${replaced}' replaced, '${dropped}' dropped in '1ms'"
+}
+
+# fake_frontend_restart: the frontend restarts as a new process, with the configuration it was given, and loads the
+# controller's complete set of mappings
+fake_frontend_restart() {
+    local f n=0
+    fake_next frontend-generation > /dev/null
+    [[ -d "${FAKE_STATE}/world" ]] || return 0
+    fake_world
+    if [[ -f "${W}/configured-user" ]]; then
+        cp "${W}/configured-user" "${W}/frontend-user"
+        : > "${W}/reconcile-interval"
+    fi
+    rm -f "${W}/subscribed" "${W}"/fe/*
+    for f in "${W}"/ctrl/*; do
+        [[ -f "${f}" ]] || continue
+        cp "${f}" "${W}/fe/$(basename "${f}")"
+        n=$(( n + 1 ))
+    done
+    fake_frontend_log "retrieved '${n}' mappings in '1ms'"
+    if [[ "$(cat "${W}/frontend-user")" == guest ]]; then
+        : > "${W}/subscribed"
+    else
+        fake_frontend_tick
+    fi
+}
+
+# fake_scenario_query <sql>: answers the scenarios' read-only queries, as psql prints their rows
+fake_scenario_query() {
+    local sql="$1" re f token email n
+    fake_world
+    re="s[.]token = '([a-z0-9]+)'"
+    if [[ "${sql}" =~ ${re} ]]; then
+        token="${BASH_REMATCH[1]}"
+        if [[ -f "${W}/shares/${token}" ]]; then
+            printf 'scenario|share|%s|%s|%s|%s\n' "${token}" "$(fake_field "${W}/shares/${token}" state)" \
+                "$(fake_field "${W}/shares/${token}" env)" "$(fake_field "${W}/shares/${token}" acct)"
+        fi
+    fi
+    re="m[.]name = '([a-z0-9.-]+)'"
+    if [[ "${sql}" =~ ${re} && -f "${W}/ctrl/${BASH_REMATCH[1]}" ]]; then
+        printf 'scenario|mapping|%s|%s\n' "${BASH_REMATCH[1]}" "$(cat "${W}/ctrl/${BASH_REMATCH[1]}")"
+    fi
+    re="a[.]email = '([^']+)'"
+    if [[ "${sql}" =~ ${re} ]]; then
+        email="${BASH_REMATCH[1]}"
+        n=0
+        for f in "${W}"/accesses/*; do
+            [[ -f "${f}" && "$(fake_field "${f}" email)" == "${email}" ]] && n=$(( n + 1 ))
+        done
+        (( n == 0 )) || printf 'scenario|access|%s|%s\n' "${email}" "${n}"
+    fi
+    return 0
+}
+
+fake_field() { sed -n "s/^$2=//p" "$1"; }

@@ -17,12 +17,16 @@
 #   --only-clean               tear down a kept instance, verify that it is gone, and exit
 #   --diagnostics              print the stack's status, redacted, and exit
 #   --inventory                count what remains on a kept instance's controller, and exit
+#   --scenarios                run the end-to-end scenarios on a kept instance, release what they created, and exit
+#   --recovery                 with --scenarios, also run the dynamic frontend's recovery scenario, which
+#                              reconfigures the frontend and interrupts its AMQP subscription
 #
 # Examples:
 #   bash dangerous.docker.test.bash
 #   bash dangerous.docker.test.bash --ziti-repo docker.io/openziti --ziti-tag 1.6.14 --keep
 #   bash dangerous.docker.test.bash --ziti-repo docker.io/kbingham --ziti-tag latest --keep
 #   bash dangerous.docker.test.bash --only-clean
+#   bash dangerous.docker.test.bash --scenarios --recovery --expected-revision <sha>
 #
 # Provenance: the candidate is the source tree's commit, which must be the expected revision when one is given, with
 # no uncommitted change to a tracked file. The image is built once, from that commit's files alone (git
@@ -41,6 +45,11 @@
 # released and everything else live is a known test fixture or bootstrap resource; an inventory that cannot be read
 # fails as well. Every tear down, --only-clean's and a run's own, then checks that no container, network or volume of
 # the compose project remains, and fails when one does or the removal itself failed. The images are kept.
+#
+# Scenarios: --scenarios, run on a kept stack after the Python tests and before --inventory, exercises private access,
+# public and named routing and metrics attribution with the zrok2 binary of the candidate's controller container, and,
+# with --recovery, the dynamic frontend's recovery of a mapping change and a removal it missed. It releases what it
+# created, passed or failed. See the End-to-end scenarios section.
 #
 # Credentials: the script generates the stack's secrets and prints none of them. Its own messages pass through
 # redact, which hides each registered credential, Ziti session tokens and JWTs; the output of every command it runs
@@ -72,6 +81,12 @@ Usage: dangerous.docker.test.bash [OPTIONS]
   --diagnostics              print the stack's status, redacted, and exit
   --inventory                count what remains on a kept instance's controller, and
                              fail on a temporary resource the tests did not release
+  --scenarios                run the end-to-end scenarios on a kept instance (private
+                             access, public and named routing, metrics attribution),
+                             release what they created, and exit
+  --recovery                 with --scenarios, also run the dynamic frontend's recovery
+                             scenario, which reconfigures the frontend and interrupts its
+                             AMQP subscription
 
 State from a prior run is always destroyed at the start via 'docker compose
 down -v'. Use --keep to leave the stack running for post-mortem inspection.
@@ -311,6 +326,7 @@ select 'inventory', 'account', case
         when email like 'example-%@zrok.internal' then 'python-example'
         when email like 'integ-testintegration%@zrok.internal' then 'go-integration'
         when email = 'test@example.com' then 'linux-test'
+        when email like 'scenario-%@zrok.internal' then 'scenario'
         else 'unexpected' end, count(*)
     from accounts where not deleted group by 3
 union all
@@ -357,7 +373,8 @@ verify_inventory() {
                 _found+="${_kind} "
                 _verdict="released"
                 (( _count == 0 )) || _verdict="not released" ;;
-            account/canary|account/python-integration|account/python-example|account/go-integration|account/linux-test)
+            account/canary|account/python-integration|account/python-example|account/go-integration|account/linux-test|\
+            account/scenario)
                 _verdict="retained test account" ;;
             name/canary-reserved)
                 _verdict="retained: the canary's reserved name" ;;
@@ -584,7 +601,6 @@ compose_candidate() {
 # build_candidate: builds the candidate image once, from the candidate commit, and records its ID. it fails unless the
 # image exists afterwards and carries the candidate's revision.
 build_candidate() {
-    local _inspected _revision_label
     CANDIDATE_IMAGE="${CANDIDATE_IMAGE_NAME}:${CANDIDATE_REVISION}"
     _build_context="$(mktemp -d)"
     git -C "${SOURCE_DIR}" archive --format=tar "${CANDIDATE_REVISION}" | tar -x -C "${_build_context}"
@@ -596,9 +612,17 @@ build_candidate() {
         --label "org.opencontainers.image.revision=${CANDIDATE_REVISION}" \
         --tag "${CANDIDATE_IMAGE}" \
         "${_build_context}"
+    inspect_candidate "after its build"
+}
+
+# inspect_candidate <when>: records the ID of the candidate's image, by its name, and fails unless it exists and
+# carries the candidate's revision
+inspect_candidate() {
+    local _inspected _revision_label
+    CANDIDATE_IMAGE="${CANDIDATE_IMAGE_NAME}:${CANDIDATE_REVISION}"
     if ! _inspected="$(docker image inspect --format \
             '{{.Id}}|{{index .Config.Labels "org.opencontainers.image.revision"}}' "${CANDIDATE_IMAGE}" 2>/dev/null)"; then
-        log_error "the candidate image '${CANDIDATE_IMAGE}' does not exist after its build"
+        log_error "the candidate image '${CANDIDATE_IMAGE}' does not exist $1"
         return 1
     fi
     IFS='|' read -r CANDIDATE_IMAGE_ID _revision_label <<< "${_inspected}"
@@ -697,6 +721,858 @@ verify_provenance() {
 }
 
 # ============================================================
+# End-to-end scenarios
+# ============================================================
+
+# --scenarios runs, on a kept stack whose deployment passed, what the canary and the Python tests leave out. it runs
+# the zrok2 binary of the candidate's controller container, copied out of it, as children of this script, each in an
+# environment of its own under a fresh HOME:
+#
+#   private access  a private share in one account's environment, reached with 'zrok2 access private' from a second
+#                   account's environment, delivers a unique payload exactly; released, both are gone from the
+#                   controller's database
+#   routing (G6)    a public share and two shares with reserved names deliver their own unique payloads exactly through
+#                   the dynamic frontend
+#   metrics (G5)    the traffic sent through those four shares reaches InfluxDB as xfer points tagged with that share and
+#                   with the environment and account the controller's database records for it
+#   recovery        with --recovery: the dynamic frontend misses a mapping change and a removal while its AMQP
+#                   subscription is interrupted, and recovers both once it is restored (sc_recovery)
+#
+# each payload is random, so no other response can match it, and is compared whole. every share, access, reserved name
+# and environment the scenarios create is released on the way out, passed or failed, and --inventory then checks that
+# none remains; the scenario accounts are retained and counted, as the other tests' are. the waits are bounded by
+# attempts, each a request or a probe, so that their bounds hold whatever a probe costs.
+
+SC_WORK=""
+SC_ZROK2=""
+SC_RUN=""
+SC_ZONE=""
+SC_MATCH=""
+SC_SEEN=""
+SC_PAYLOAD_BYTES=262144
+SC_FETCHES=4
+SC_REQUEST_TIMEOUT=10
+SC_READY_ATTEMPTS=60      # 1s apart: a share's or an access's readiness, and its delivery
+SC_STOP_ATTEMPTS=100      # 0.2s apart: a child's exit after SIGINT
+SC_METRICS_ATTEMPTS=24    # 5s apart: the usage reaching InfluxDB
+SC_BROKER_ATTEMPTS=30     # 2s apart: the frontend's subscription going and coming back; it reconnects every 10s
+SC_RECONCILE_ATTEMPTS=30  # 3s apart: a full reconciliation, with the interval below
+SC_RECONCILE_INTERVAL=20s # the frontend's mapping_reconcile_interval for the recovery scenario alone; the default is 10m
+SC_BROKER_USER="zrok2-scenario-frontend"
+SC_BROKER_PASSWORD=""
+SC_BROKER_BLOCKED=0
+SC_FRONTEND_TOKEN=""
+SC_FRONTEND_PORT=8080
+declare -A SC_PID=()      # a running child's pid, by name
+declare -A SC_HOME=()     # an enabled environment's HOME, by label
+declare -A SC_ENV=()      # a share's environment ID, by token, as the controller's database records it
+declare -A SC_ACCT=()     # a share's account ID, by token
+declare -A SC_BYTES=()    # the payload bytes delivered through a share, by token
+SC_NAMES=()               # '<label> <name>': the reserved names to delete
+SC_ENABLED=()             # the labels of the environments to disable
+SC_SHARES=()              # the tokens whose usage the metrics scenario checks, in order
+
+# sc_poll <attempts> <interval> <command...>: runs the command until it succeeds, at most <attempts> times and
+# <interval> seconds apart, and fails if it never does
+sc_poll() {
+    local _attempts="$1" _interval="$2" _i
+    shift 2
+    for (( _i = 1; _i <= _attempts; _i++ )); do
+        if "$@"; then
+            return 0
+        fi
+        (( _i == _attempts )) || sleep "${_interval}"
+    done
+    return 1
+}
+
+# sc_value <value>: whether a value read back from zrok2 or the stack is one of the plain tokens, names and addresses
+# the scenarios substitute into a query or a pattern: lower-case letters, digits, '.', ':', '-' and '@'
+sc_value() { [[ "$1" =~ ^[a-z0-9][a-z0-9.:@-]*$ ]]; }
+
+# sc_frontend_token <value>: whether a value is a frontend token as the controller makes them (CreateToken): letters
+# of either case and digits. its case is kept wherever it is used, the broker's queue names included
+sc_frontend_token() { [[ "$1" =~ ^[A-Za-z0-9]+$ ]]; }
+
+# sc_show_log <name>: the end of a child's output, redacted and prefixed
+sc_show_log() {
+    [[ -f "${SC_WORK}/$1.log" ]] || return 0
+    log_info "the end of '$1''s output:"
+    tail -n 40 "${SC_WORK}/$1.log" | redact_stream >&2 || true
+}
+
+# sc_start <name> <label> <zrok2 arguments...>: starts the candidate's zrok2 in the label's environment as a child of
+# this script, with its output in <work>/<name>.log. without job control bash starts it with SIGINT ignored, so the
+# subshell restores SIGINT before the exec; sc_stop relies on it.
+sc_start() {
+    local _name="$1" _home="${SC_HOME[$2]}"
+    shift 2
+    # the log exists before the child does, which opens it itself
+    : > "${SC_WORK}/${_name}.log"
+    ( trap - INT; HOME="${_home}" exec "${SC_ZROK2}" "$@" ) < /dev/null > "${SC_WORK}/${_name}.log" 2>&1 &
+    SC_PID[${_name}]=$!
+}
+
+sc_exited() { ! kill -0 "$1" 2>/dev/null; }
+
+# sc_stop <name>: asks a child to stop with SIGINT, as a user would, so that it releases what it created. a child still
+# running after SC_STOP_ATTEMPTS is killed, which fails, as does an exit status other than 0 or 130, SIGINT's
+sc_stop() {
+    local _name="$1" _pid="${SC_PID[$1]:-}" _status=0
+    [[ -n "${_pid}" ]] || return 0
+    kill -INT "${_pid}" 2>/dev/null || true
+    if ! sc_poll "${SC_STOP_ATTEMPTS}" 0.2 sc_exited "${_pid}"; then
+        kill -KILL "${_pid}" 2>/dev/null || true
+        wait "${_pid}" 2>/dev/null || true
+        unset "SC_PID[${_name}]"
+        sc_show_log "${_name}"
+        log_error "'${_name}' did not stop within its bound after SIGINT and was killed"
+        return 1
+    fi
+    wait "${_pid}" 2>/dev/null || _status=$?
+    unset "SC_PID[${_name}]"
+    if (( _status != 0 && _status != 130 )); then
+        sc_show_log "${_name}"
+        log_error "'${_name}' exited with status ${_status} when stopped"
+        return 1
+    fi
+}
+
+# sc_await <name> <pattern> [<group>]: waits until the child's output matches the extended regular expression, and
+# sets SC_MATCH to the group given, by default the first. it fails when the child exits first, and when the value is
+# not plain (sc_value).
+sc_await() {
+    local _name="$1" _re="$2" _group="${3:-1}" _i _text
+    for (( _i = 1; _i <= SC_READY_ATTEMPTS; _i++ )); do
+        _text="$(<"${SC_WORK}/${_name}.log")"
+        if [[ "${_text}" =~ ${_re} ]]; then
+            SC_MATCH="${BASH_REMATCH[_group]}"
+            sc_value "${SC_MATCH#http://}" && return 0
+            sc_show_log "${_name}"
+            log_error "'${_name}' reported a value that is not a plain token, name or address"
+            return 1
+        fi
+        if sc_exited "${SC_PID[${_name}]}"; then
+            sc_show_log "${_name}"
+            log_error "'${_name}' exited before it was ready"
+            return 1
+        fi
+        sleep 1
+    done
+    sc_show_log "${_name}"
+    log_error "'${_name}' was not ready after ${SC_READY_ATTEMPTS} attempts"
+    return 1
+}
+
+# sc_zrok2 <name> <label> <zrok2 arguments...>: runs the candidate's zrok2 once in the label's environment, with its
+# output in <work>/<name>.log, which is shown, redacted, when it fails
+sc_zrok2() {
+    local _name="$1" _home="${SC_HOME[$2]}" _status=0
+    shift 2
+    HOME="${_home}" "${SC_ZROK2}" "$@" < /dev/null > "${SC_WORK}/${_name}.log" 2>&1 || _status=$?
+    if (( _status )); then
+        sc_show_log "${_name}"
+        log_error "'zrok2 $1 $2' (${_name}) failed with status ${_status}"
+        return 1
+    fi
+}
+
+# sc_account <label>: creates a scenario account with the admin token and enables an environment for it under a
+# fresh HOME. the account's password and token are credentials, registered before anything uses them; the token is
+# never written anywhere but the environment.
+sc_account() {
+    local _label="$1" _home="${SC_WORK}/home-$1" _email _password _token _status=0
+    _email="scenario-${SC_RUN}-$1@zrok.internal"
+    mkdir -p "${_home}"
+    SC_HOME[${_label}]="${_home}"
+    # shellcheck disable=SC2119
+    _password="$(generate_password)"
+    register_secret "${_password}"
+    _token="$(HOME="${_home}" ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" "${SC_ZROK2}" admin create account \
+        "${_email}" "${_password}" 2> "${SC_WORK}/account-$1.log" < /dev/null)" || _status=$?
+    _token="$(tail -n 1 <<< "${_token}")"
+    _token="${_token//[[:space:]]/}"
+    register_secret "${_token}"
+    if (( _status )) || [[ -z "${_token}" ]]; then
+        sc_show_log "account-$1"
+        log_error "could not create the scenario account '${_email}' (exit ${_status})"
+        return 1
+    fi
+    if ! HOME="${_home}" "${SC_ZROK2}" enable "${_token}" --description "zrok2 scenario ${_label}" \
+            < /dev/null > "${SC_WORK}/enable-$1.log" 2>&1; then
+        sc_show_log "enable-$1"
+        log_error "could not enable an environment for '${_email}'"
+        return 1
+    fi
+    SC_ENABLED+=("${_label}")
+    log_pass "account '${_email}' enabled an environment"
+}
+
+# sc_payload <name>: a fresh payload of SC_PAYLOAD_BYTES random bytes, <work>/<name>/payload, which the share of that
+# name serves; SC_DIGEST holds its SHA-256
+SC_DIGEST=""
+sc_payload() {
+    mkdir -p "${SC_WORK}/$1"
+    head -c "${SC_PAYLOAD_BYTES}" /dev/urandom > "${SC_WORK}/$1/payload"
+    SC_DIGEST="$(sha256sum < "${SC_WORK}/$1/payload")"
+}
+
+# sc_get <url> [<resolve>]: one GET, its body in <work>/body; prints the HTTP status, 000 when there was no answer.
+# <resolve> pins a frontend host name to the loopback address, as curl's --resolve does, so that no DNS is needed.
+sc_get() {
+    local -a _resolve=()
+    [[ -z "${2:-}" ]] || _resolve=(--resolve "$2")
+    rm -f "${SC_WORK}/body"
+    curl --silent --max-time "${SC_REQUEST_TIMEOUT}" "${_resolve[@]}" --output "${SC_WORK}/body" \
+        --write-out '%{http_code}' "$1" 2>/dev/null || true
+}
+
+# sc_delivers <url> <resolve> <digest>: whether one GET answers 200 with exactly the payload of that digest; otherwise
+# SC_SEEN says what it answered
+sc_delivers() {
+    local _status
+    _status="$(sc_get "$1" "$2")"
+    if [[ "${_status}" == 200 && -f "${SC_WORK}/body" && "$(sha256sum < "${SC_WORK}/body")" == "$3" ]]; then
+        return 0
+    fi
+    if [[ -f "${SC_WORK}/body" ]]; then
+        SC_SEEN="status ${_status} with $(wc -c < "${SC_WORK}/body" | tr -d ' ') bytes that are not the payload"
+    else
+        SC_SEEN="status ${_status} with no body"
+    fi
+    return 1
+}
+
+# sc_deliver <what> <url> <resolve> <payload name> <token>: waits until the url delivers the payload exactly, then
+# fetches it until SC_FETCHES deliveries, each exact, have passed through the share, and counts their bytes for it
+sc_deliver() {
+    local _what="$1" _url="$2" _resolve="$3" _token="$5" _digest _i
+    _digest="$(sha256sum < "${SC_WORK}/$4/payload")"
+    SC_SEEN="nothing"
+    if ! sc_poll "${SC_READY_ATTEMPTS}" 1 sc_delivers "${_url}" "${_resolve}" "${_digest}"; then
+        log_error "${_what}: '${_url}' answered ${SC_SEEN}, not the payload, through ${SC_READY_ATTEMPTS} attempts"
+        return 1
+    fi
+    for (( _i = 2; _i <= SC_FETCHES; _i++ )); do
+        if ! sc_delivers "${_url}" "${_resolve}" "${_digest}"; then
+            log_error "${_what}: '${_url}' delivered the payload, then answered ${SC_SEEN}"
+            return 1
+        fi
+    done
+    SC_BYTES[${_token}]=$(( ${SC_BYTES[${_token}]:-0} + SC_FETCHES * SC_PAYLOAD_BYTES ))
+    log_pass "${_what}: '${_url}' delivered its ${SC_PAYLOAD_BYTES}-byte payload exactly, ${SC_FETCHES} times"
+}
+
+# the scenarios' read-only queries, in SQL that PostgreSQL and sqlite share. each prints one row per match, beginning
+# 'scenario|'. the value each substitutes has passed sc_value, so it cannot carry SQL.
+sc_share_sql() {
+    printf "select 'scenario', 'share', s.token, case when s.deleted then 'released' else 'live' end, s.environment_id, e.account_id from shares s join environments e on e.id = s.environment_id where s.token = '%s';\n" "$1"
+}
+sc_mapping_sql() {
+    printf "select 'scenario', 'mapping', m.name, m.share_token from frontend_mappings m where m.name = '%s';\n" "$1"
+}
+sc_access_sql() {
+    printf "select 'scenario', 'access', a.email, count(f.id) from accounts a join environments e on e.account_id = a.id join frontends f on f.environment_id = e.id where a.email = '%s' and not f.deleted group by a.email;\n" "$1"
+}
+
+# sc_query <statements>: runs them in a read-only session of the controller's database, as the inventory does, and
+# sets SC_ROWS to the rows beginning 'scenario|'. a failed session fails, showing what it printed.
+SC_ROWS=""
+sc_query() {
+    local _output _status=0
+    _output="$({ printf 'set default_transaction_read_only = on;\n'; printf '%s' "$1"; } | inventory_query 2>&1)" \
+        || _status=$?
+    if (( _status )); then
+        log_error "the controller's database could not be read (exit ${_status}):"
+        redact_stream <<< "${_output}" >&2 || true
+        return 1
+    fi
+    SC_ROWS="$(grep '^scenario|' <<< "${_output}" || true)"
+}
+
+# sc_share_state <token> <live|released>: fails unless the controller's database holds the share in that state, and
+# records the environment and account it belongs to
+sc_share_state() {
+    local _token="$1" _want="$2" _kind _found _state _env _acct
+    sc_value "${_token}" || { log_error "'${_token}' is not a share token"; return 1; }
+    sc_query "$(sc_share_sql "${_token}")" || return 1
+    IFS='|' read -r _ _kind _found _state _env _acct <<< "${SC_ROWS}"
+    if [[ "${_kind}" != share || "${_found}" != "${_token}" || ! "${_env}" =~ ^[0-9]+$ || ! "${_acct}" =~ ^[0-9]+$ ]]; then
+        log_error "the controller's database has no share '${_token}'"
+        return 1
+    fi
+    if [[ "${_state}" != "${_want}" ]]; then
+        log_error "the controller's database holds the share '${_token}' as '${_state}', not '${_want}'"
+        return 1
+    fi
+    SC_ENV[${_token}]="${_env}"
+    SC_ACCT[${_token}]="${_acct}"
+}
+
+# sc_accesses <label> <count>: fails unless the label's account holds that many live accesses
+sc_accesses() {
+    local _email="scenario-${SC_RUN}-$1@zrok.internal" _count=0 _row
+    sc_query "$(sc_access_sql "${_email}")" || return 1
+    while IFS= read -r _row; do
+        if [[ "${_row}" =~ ^scenario[|]access[|][^|]+[|]([0-9]+)$ ]]; then
+            _count="${BASH_REMATCH[1]}"
+        fi
+    done <<< "${SC_ROWS}"
+    if [[ "${_count}" != "$2" ]]; then
+        log_error "the controller's database holds ${_count} live accesses of '${_email}', not $2"
+        return 1
+    fi
+}
+
+# sc_mapping <host>: sets SC_MATCH to the share token the controller maps the frontend host name to
+sc_mapping() {
+    local _kind _name _token
+    sc_value "$1" || { log_error "'$1' is not a host name"; return 1; }
+    sc_query "$(sc_mapping_sql "$1")" || return 1
+    IFS='|' read -r _ _kind _name _token <<< "${SC_ROWS}"
+    if [[ "${_kind}" != mapping || "${_name}" != "$1" ]] || ! sc_value "${_token}"; then
+        log_error "the controller maps no share to '$1'"
+        return 1
+    fi
+    SC_MATCH="${_token}"
+}
+
+# sc_public <name> <label> <payload name> [<reserved name>]: starts a public share of the payload's directory with the
+# web backend, by default under a name the controller allocates, which is its token, and waits for its endpoint. sets
+# SC_HOST to the endpoint's host name and SC_TOKEN to the share's token, read from the controller's mapping.
+SC_HOST=""
+SC_TOKEN=""
+sc_public() {
+    local _name="$1" _label="$2" _dir="${SC_WORK}/$3" _reserved="${4:-}"
+    local -a _select=()
+    [[ -z "${_reserved}" ]] || _select=(--name-selection "public:${_reserved}")
+    sc_start "${_name}" "${_label}" share public "${_dir}" --backend-mode web "${_select[@]}" --headless
+    # the endpoints follow a line break, which a JSON log line shows as '\n'
+    sc_await "${_name}" 'following endpoints:(\\n|[[:space:]])+([a-z0-9][a-z0-9.-]*)' 2 || return 1
+    SC_HOST="${SC_MATCH}"
+    if [[ -n "${_reserved}" && "${SC_HOST}" != "${_reserved}.${SC_ZONE}" ]] \
+            || [[ -z "${_reserved}" && "${SC_HOST#*.}" != "${SC_ZONE}" ]]; then
+        sc_show_log "${_name}"
+        log_error "'${_name}' reports the endpoint '${SC_HOST}', not one in '${SC_ZONE}'${_reserved:+ named '${_reserved}'}"
+        return 1
+    fi
+    sc_mapping "${SC_HOST}" || return 1
+    SC_TOKEN="${SC_MATCH}"
+    if [[ -z "${_reserved}" && "${SC_TOKEN}" != "${SC_HOST%%.*}" ]]; then
+        log_error "the allocated name '${SC_HOST}' maps to '${SC_TOKEN}', not the share it names"
+        return 1
+    fi
+    sc_share_state "${SC_TOKEN}" live
+}
+
+# ---- private access ----------------------------------------------------------
+
+# sc_private_access: a private share in the owner's environment, accessed from the accessor's, which belongs to
+# another account. the share keeps the default closed permission mode and grants access to the accessor's account
+# alone. the access is a real one: 'zrok2 access private' on a loopback port, through the OpenZiti network.
+sc_private_access() {
+    local _token _endpoint
+    log_section "Scenario: private access"
+    sc_payload private
+    sc_start private-share owner share private "${SC_WORK}/private" --backend-mode web \
+        --access-grant "scenario-${SC_RUN}-accessor@zrok.internal" --headless
+    sc_await private-share 'zrok2 access private ([a-z0-9]+)' || return 1
+    _token="${SC_MATCH}"
+    sc_share_state "${_token}" live || return 1
+    SC_SHARES+=("${_token}")
+    sc_start private-access accessor access private "${_token}" --auto --headless
+    sc_await private-access 'following endpoint: (http://127[.]0[.]0[.]1:[0-9]+)' || return 1
+    _endpoint="${SC_MATCH}"
+    sc_accesses accessor 1 || return 1
+    sc_deliver "private access" "${_endpoint}/payload" "" private "${_token}" || return 1
+    sc_stop private-access || return 1
+    sc_stop private-share || return 1
+    sc_accesses accessor 0 || return 1
+    sc_share_state "${_token}" released || return 1
+    log_pass "private access: the share '${_token}' and its access are released, no longer live in the controller's database"
+    summary_line "- private access: share \`${_token}\` delivered its payload exactly to a second account's access; both released"
+}
+
+# ---- routing -----------------------------------------------------------------
+
+# sc_routing: a public share under its allocated name and two under reserved names, each with a payload of its own,
+# through the dynamic frontend. the shares stay up for the metrics and recovery scenarios.
+SC_NAMED_HOST=""
+SC_RETIRED_HOST=""
+sc_routing() {
+    local _name
+    log_section "Scenario: public and named routing"
+    sc_payload public
+    sc_public public-share owner public || return 1
+    SC_SHARES+=("${SC_TOKEN}")
+    sc_deliver "public share" "http://${SC_HOST}:${SC_FRONTEND_PORT}/payload" "${SC_HOST}:${SC_FRONTEND_PORT}:127.0.0.1" \
+        public "${SC_TOKEN}" || return 1
+    for _name in named retired; do
+        sc_zrok2 "create-name-${_name}" owner create name "scenario-${SC_RUN}-${_name}" || return 1
+        SC_NAMES+=("owner scenario-${SC_RUN}-${_name}")
+        sc_payload "${_name}"
+        sc_public "${_name}-share" owner "${_name}" "scenario-${SC_RUN}-${_name}" || return 1
+        SC_SHARES+=("${SC_TOKEN}")
+        sc_deliver "named share" "http://${SC_HOST}:${SC_FRONTEND_PORT}/payload" "${SC_HOST}:${SC_FRONTEND_PORT}:127.0.0.1" \
+            "${_name}" "${SC_TOKEN}" || return 1
+        if [[ "${_name}" == named ]]; then SC_NAMED_HOST="${SC_HOST}"; else SC_RETIRED_HOST="${SC_HOST}"; fi
+    done
+    summary_line "- routing: one public and two named shares each delivered their own payload exactly through the dynamic frontend"
+}
+
+# ---- metrics -----------------------------------------------------------------
+
+# sc_flux <token>: the InfluxDB query for one share's transfers: every xfer point tagged with the share, summed by
+# share, namespace, environment and account, rx and tx together. the hour covers the life of a disposable stack; the
+# share, created by this run, is what makes them fresh, and points of any other share do not match it.
+sc_flux() {
+    printf 'from(bucket: "zrok2") |> range(start: -1h) |> filter(fn: (r) => r._measurement == "xfer" and r.share == "%s") |> group(columns: ["share", "namespace", "envId", "acctId"]) |> sum() |> keep(columns: ["share", "namespace", "envId", "acctId", "_value"])' "$1"
+}
+
+# sc_attributed <token>: whether InfluxDB holds at least half the payload bytes delivered through the share in each
+# namespace, the frontend's side and the backend's, each counting its rx and tx together, and every point of it tagged
+# with the environment and account the controller's database records for the share. transport counts include framing
+# and headers, so they are not compared with the payload exactly. rows of any other share count for nothing. returns
+# 2 for usage attributed elsewhere, which no later write can undo; SC_SEEN says what it found.
+sc_attributed() {
+    local _token="$1" _out _status=0 _line _i _share _ns _env _acct _value _need _backend=0 _frontend=0 _other=0
+    local -a _cols=() _fields
+    _out="$(compose_in_project exec -T influxdb influx query "$(sc_flux "${_token}")" --org zrok2 \
+        --token "${ZROK2_INFLUX_TOKEN:-}" --raw 2>&1)" || _status=$?
+    if (( _status )); then
+        SC_SEEN="a failed query (exit ${_status})"
+        return 1
+    fi
+    while IFS= read -r _line; do
+        _line="${_line%$'\r'}"
+        [[ -n "${_line}" && "${_line}" != '#'* ]] || continue
+        IFS=',' read -ra _fields <<< "${_line}"
+        if [[ ",${_line}," == *,_value,* ]]; then
+            _cols=("${_fields[@]}")
+            continue
+        fi
+        (( ${#_cols[@]} )) || continue
+        _share="" _ns="" _env="" _acct="" _value=""
+        for _i in "${!_cols[@]}"; do
+            case "${_cols[_i]}" in
+                share)     _share="${_fields[_i]:-}" ;;
+                namespace) _ns="${_fields[_i]:-}" ;;
+                envId)     _env="${_fields[_i]:-}" ;;
+                acctId)    _acct="${_fields[_i]:-}" ;;
+                _value)    _value="${_fields[_i]:-}" ;;
+            esac
+        done
+        if [[ "${_share}" != "${_token}" || ! "${_value}" =~ ^[0-9]+$ ]]; then
+            _other=$(( _other + 1 ))
+            continue
+        fi
+        if [[ "${_env}" != "${SC_ENV[${_token}]}" || "${_acct}" != "${SC_ACCT[${_token}]}" ]]; then
+            SC_SEEN="${_ns} usage attributed to environment '${_env}' and account '${_acct}', not the share's environment '${SC_ENV[${_token}]}' and account '${SC_ACCT[${_token}]}'"
+            return 2
+        fi
+        case "${_ns}" in
+            backend)  _backend=$(( _backend + _value )) ;;
+            frontend) _frontend=$(( _frontend + _value )) ;;
+        esac
+    done <<< "${_out}"
+    _need=$(( ${SC_BYTES[${_token}]:-0} / 2 ))
+    SC_SEEN="backend ${_backend} and frontend ${_frontend} bytes, for at least ${_need} each"
+    (( _other == 0 )) || SC_SEEN+=", and ${_other} rows that are not this share's"
+    (( _need > 0 && _backend >= _need && _frontend >= _need ))
+}
+
+# sc_metrics: each share's usage reaches InfluxDB, attributed to the share's own environment and account
+sc_metrics() {
+    local _token _i _status _pending
+    log_section "Scenario: metrics attribution"
+    summary_line ""
+    summary_line "| share | environment | account | payload bytes delivered | usage |"
+    summary_line "| --- | --- | --- | --- | --- |"
+    for _token in "${SC_SHARES[@]}"; do
+        _pending=1
+        for (( _i = 1; _i <= SC_METRICS_ATTEMPTS; _i++ )); do
+            _status=0
+            sc_attributed "${_token}" || _status=$?
+            if (( _status == 0 )); then
+                _pending=0
+                break
+            fi
+            if (( _status == 2 )); then
+                log_error "metrics: share '${_token}': ${SC_SEEN}"
+                summary_line "| \`${_token}\` | ${SC_ENV[${_token}]} | ${SC_ACCT[${_token}]} | ${SC_BYTES[${_token}]:-0} | misattributed |"
+                return 1
+            fi
+            (( _i == SC_METRICS_ATTEMPTS )) || sleep 5
+        done
+        if (( _pending )); then
+            log_error "metrics: share '${_token}': after ${SC_METRICS_ATTEMPTS} attempts InfluxDB holds ${SC_SEEN}"
+            summary_line "| \`${_token}\` | ${SC_ENV[${_token}]} | ${SC_ACCT[${_token}]} | ${SC_BYTES[${_token}]:-0} | not found |"
+            return 1
+        fi
+        log_pass "metrics: share '${_token}' (environment '${SC_ENV[${_token}]}', account '${SC_ACCT[${_token}]}'): ${SC_SEEN}"
+        summary_line "| \`${_token}\` | ${SC_ENV[${_token}]} | ${SC_ACCT[${_token}]} | ${SC_BYTES[${_token}]} | ${SC_SEEN} |"
+    done
+}
+
+# ---- recovery ----------------------------------------------------------------
+
+# the recovery scenario, run with --recovery alone because it reconfigures and interrupts the dynamic frontend. the
+# frontend learns mappings from the controller's AMQP publications, a delta pull and a full reconciliation
+# (docs/current/dynamic-proxy-mappings.md). only the reconciliation can recover a removal published while its
+# subscription was down. so the scenario:
+#
+#   1. points the frontend at a broker user of its own, which the broker can refuse without touching the connections
+#      of the controller, its publisher included, and shortens its reconciliation interval to SC_RECONCILE_INTERVAL,
+#      in the stack's frontend configuration alone; the frontend restarts once, to read it
+#   2. interrupts the subscription: clears the user's permissions and closes its connection, which deletes the
+#      frontend's exclusive queue. it is confirmed at the broker (no queue, no connection) and in the frontend's log
+#      (a refused reconnection)
+#   3. moves the reserved name 'named' to a new share with a new payload, and retires 'retired' by releasing its share;
+#      the controller publishes both while no queue of the frontend's exists to receive them
+#   4. restores the permissions; the frontend reconnects on its own
+#   5. requires, from the same frontend process, the new payload under the moved name, and from its log the full
+#      reconciliation's own drop of the retired name. a stopped backend would answer with an error too, so the
+#      retired name's answer must also be the frontend's not-found for an unknown host, naming the host and not the
+#      retired share
+#
+# the broker user and the configuration are left as they are: the frontend keeps its subscription, and the stack is
+# torn down after the inventory.
+
+# sc_broker <rabbitmqctl arguments...>: runs rabbitmqctl in the stack's broker, its output in SC_BROKER_OUT
+SC_BROKER_OUT=""
+sc_broker() {
+    local _status=0
+    SC_BROKER_OUT="$(compose_in_project exec -T rabbitmq rabbitmqctl "$@" 2>&1)" || _status=$?
+    if (( _status )); then
+        log_error "rabbitmqctl $1 failed (exit ${_status}):"
+        redact_stream <<< "${SC_BROKER_OUT}" >&2 || true
+    fi
+    return "${_status}"
+}
+
+# sc_subscription <up|down>: whether the frontend's subscription is up at the broker, a queue of the frontend's with a
+# consumer and a connection of the scenario's user, or down, neither of them; SC_SEEN says what the broker holds
+sc_subscription() {
+    local _line _queues=0 _consumers=0 _connections=0
+    local _queue="^frontend-${SC_FRONTEND_TOKEN}-[^[:space:]]+[[:space:]]+([0-9]+)[[:space:]]*$"
+    sc_broker -q list_queues name consumers || return 1
+    while IFS= read -r _line; do
+        if [[ "${_line}" =~ ${_queue} ]]; then
+            _queues=$(( _queues + 1 ))
+            _consumers=$(( _consumers + BASH_REMATCH[1] ))
+        fi
+    done <<< "${SC_BROKER_OUT}"
+    sc_broker -q list_connections user || return 1
+    while IFS= read -r _line; do
+        if [[ "${_line%%[[:space:]]*}" == "${SC_BROKER_USER}" ]]; then
+            _connections=$(( _connections + 1 ))
+        fi
+    done <<< "${SC_BROKER_OUT}"
+    SC_SEEN="${_queues} queues of the frontend's with ${_consumers} consumers, and ${_connections} connections of '${SC_BROKER_USER}'"
+    case "$1" in
+        up)   (( _queues >= 1 && _consumers >= 1 && _connections >= 1 )) ;;
+        down) (( _queues == 0 && _connections == 0 )) ;;
+    esac
+}
+
+# sc_close_subscription: closes every connection of the scenario's user, the frontend's subscription
+sc_close_subscription() {
+    local _line _closed=0 _re="^${SC_BROKER_USER}[[:space:]]+(<[^>[:space:]]+>)[[:space:]]*$"
+    sc_broker -q list_connections user pid || return 1
+    while IFS= read -r _line; do
+        if [[ "${_line}" =~ ${_re} ]]; then
+            sc_broker close_connection "${BASH_REMATCH[1]}" "zrok2 scenario: interrupting the dynamic frontend's subscription" \
+                || return 1
+            _closed=$(( _closed + 1 ))
+        fi
+    done <<< "${SC_BROKER_OUT}"
+    if (( _closed == 0 )); then
+        log_error "'${SC_BROKER_USER}' has no connection to close"
+        return 1
+    fi
+}
+
+# the frontend's log, as compose keeps it across the restart; sc_log_mark sets SC_MARK to its length, and
+# sc_logged <mark> <text> is whether a line after the mark holds the text
+SC_MARK=0
+sc_frontend_log() { compose_in_project logs --no-log-prefix zrok2-frontend 2>/dev/null || true; }
+sc_log_mark() { SC_MARK="$(sc_frontend_log | wc -l | tr -d ' ')"; }
+sc_logged() {
+    local _log
+    _log="$(sc_frontend_log | tail -n "+$(( $1 + 1 ))")"
+    grep -qF -- "$2" <<< "${_log}"
+}
+
+# sc_process <service>: prints the ID, main pid and start time of the service's container, to show that the same
+# process ran throughout
+sc_process() {
+    local _id
+    _id="$(compose_in_project ps -q "$1" 2>/dev/null)" || return 1
+    [[ -n "${_id}" && "${_id}" != *[[:space:]]* ]] || return 1
+    docker inspect --type container --format '{{.Id}}|{{.State.Pid}}|{{.State.StartedAt}}' "${_id}" 2>/dev/null
+}
+
+# sc_patch_frontend: points the frontend configuration zrok2-init wrote at the scenario's broker user, and sets its
+# reconciliation interval, through the controller's container, which mounts the configuration writable. the password
+# travels on standard input. prints the frontend's token.
+sc_patch_frontend() {
+    compose_in_project exec -T zrok2-controller sh -c '
+        set -e
+        f=/var/lib/zrok2/config/frontend.yaml
+        IFS= read -r password
+        sed -i "s|^  url: amqp://.*|  url: amqp://$1:${password}@rabbitmq:5672|" "$f"
+        grep -q "^mapping_reconcile_interval:" "$f" || sed -i "/^amqp_subscriber:/i mapping_reconcile_interval: $2" "$f"
+        grep -q "^  url: amqp://$1:" "$f"
+        grep -q "^mapping_reconcile_interval: $2\$" "$f"
+        sed -n "s/^frontend_token: *//p" "$f"
+    ' sh "${SC_BROKER_USER}" "${SC_RECONCILE_INTERVAL}" <<< "${SC_BROKER_PASSWORD}" 2> "${SC_WORK}/patch-frontend.log"
+}
+
+# sc_reconciled <interrupted mark> <resubscribed mark> <host> <token>: whether the frontend's log shows the full
+# reconciliation dropping the retired host's mapping since the interruption, before or after the restore, and a
+# reconciliation since the frontend's resubscription was confirmed
+sc_reconciled() {
+    sc_logged "$1" "reconcile dropped mapping '$3' ('$4' -> none)" && sc_logged "$2" "reconciled '"
+}
+
+sc_recovery() {
+    local _named_token _retired_token _new_token _interrupted _restored _resubscribed _frontend _controller _status _control
+    local _port="${SC_FRONTEND_PORT}"
+    log_section "Scenario: dynamic frontend recovery"
+    _named_token="$(sc_mapping "${SC_NAMED_HOST}" && printf '%s' "${SC_MATCH}")" || return 1
+    _retired_token="$(sc_mapping "${SC_RETIRED_HOST}" && printf '%s' "${SC_MATCH}")" || return 1
+
+    # 1. the frontend's own broker user, and its reconciliation interval
+    SC_BROKER_PASSWORD="$(generate_password | tr '+/=' 'xyz')"
+    register_secret "${SC_BROKER_PASSWORD}"
+    sc_broker add_user "${SC_BROKER_USER}" "${SC_BROKER_PASSWORD}" || return 1
+    sc_broker set_permissions -p / "${SC_BROKER_USER}" '.*' '.*' '.*' || return 1
+    if ! SC_FRONTEND_TOKEN="$(sc_patch_frontend)"; then
+        log_error "could not reconfigure the frontend's subscription:"
+        redact_stream < "${SC_WORK}/patch-frontend.log" >&2 || true
+        return 1
+    fi
+    if ! sc_frontend_token "${SC_FRONTEND_TOKEN}"; then
+        log_error "the frontend configuration names no plain frontend token"
+        return 1
+    fi
+    sc_log_mark
+    redacted compose_in_project restart zrok2-frontend || return 1
+    if ! sc_poll "${SC_BROKER_ATTEMPTS}" 2 sc_subscription up; then
+        log_error "recovery: the restarted frontend did not subscribe as '${SC_BROKER_USER}': ${SC_SEEN}"
+        return 1
+    fi
+    if ! sc_poll "${SC_READY_ATTEMPTS}" 1 sc_logged "${SC_MARK}" "retrieved '"; then
+        log_error "recovery: the restarted frontend did not load its mappings"
+        return 1
+    fi
+    log_pass "recovery: the frontend subscribes as '${SC_BROKER_USER}' and reconciles every ${SC_RECONCILE_INTERVAL}"
+    sc_deliver "recovery: before, the name to move" "http://${SC_NAMED_HOST}:${_port}/payload" \
+        "${SC_NAMED_HOST}:${_port}:127.0.0.1" named "${_named_token}" || return 1
+    sc_deliver "recovery: before, the name to retire" "http://${SC_RETIRED_HOST}:${_port}/payload" \
+        "${SC_RETIRED_HOST}:${_port}:127.0.0.1" retired "${_retired_token}" || return 1
+    _frontend="$(sc_process zrok2-frontend)" || { log_error "recovery: the frontend's container cannot be read"; return 1; }
+    _controller="$(sc_process zrok2-controller)" || { log_error "recovery: the controller's container cannot be read"; return 1; }
+
+    # 2. the interruption
+    sc_log_mark
+    _interrupted="${SC_MARK}"
+    sc_broker clear_permissions -p / "${SC_BROKER_USER}" || return 1
+    SC_BROKER_BLOCKED=1
+    sc_close_subscription || return 1
+    if ! sc_poll "${SC_BROKER_ATTEMPTS}" 2 sc_subscription down; then
+        log_error "recovery: the interruption is not confirmed: the broker holds ${SC_SEEN}"
+        return 1
+    fi
+    if ! sc_poll "${SC_BROKER_ATTEMPTS}" 2 sc_logged "${_interrupted}" "failed to connect to amqp broker"; then
+        log_error "recovery: the interruption is not confirmed: the frontend logged no refused reconnection"
+        return 1
+    fi
+    log_pass "recovery: the frontend's subscription is interrupted: ${SC_SEEN}; its reconnection is refused"
+
+    # 3. the changes, published while the frontend has no queue
+    sc_stop named-share || return 1
+    sc_payload replacement
+    sc_public replacement-share owner replacement "scenario-${SC_RUN}-named" || return 1
+    _new_token="${SC_TOKEN}"
+    sc_stop retired-share || return 1
+    sc_query "$(sc_mapping_sql "${SC_RETIRED_HOST}")" || return 1
+    if [[ -n "${SC_ROWS}" ]]; then
+        log_error "recovery: the controller still maps '${SC_RETIRED_HOST}' after its share was released"
+        return 1
+    fi
+    # a refused reconnection may show for a moment as a connection, so this is polled too; a restored subscription
+    # stays up
+    if ! sc_poll 5 1 sc_subscription down; then
+        log_error "recovery: the subscription came back during the changes: the broker holds ${SC_SEEN}"
+        return 1
+    fi
+    log_pass "recovery: '${SC_NAMED_HOST}' moved from '${_named_token}' to '${_new_token}', and '${SC_RETIRED_HOST}' retired, with the subscription down"
+    _status="$(sc_get "http://${SC_RETIRED_HOST}:${_port}/payload" "${SC_RETIRED_HOST}:${_port}:127.0.0.1")"
+    if [[ "${_status}" == 404 ]] && grep -qF -- "${_retired_token}" "${SC_WORK}/body" 2>/dev/null; then
+        log_info "recovery: meanwhile the frontend still maps '${SC_RETIRED_HOST}' to the released share '${_retired_token}'"
+    else
+        log_info "recovery: meanwhile '${SC_RETIRED_HOST}' answers ${_status}, not the stale mapping; a reconciliation may already have run"
+    fi
+
+    # 4. the restore
+    sc_log_mark
+    _restored="${SC_MARK}"
+    sc_broker set_permissions -p / "${SC_BROKER_USER}" '.*' '.*' '.*' || return 1
+    SC_BROKER_BLOCKED=0
+    if ! sc_poll "${SC_BROKER_ATTEMPTS}" 2 sc_subscription up; then
+        log_error "recovery: the frontend did not resubscribe: the broker holds ${SC_SEEN}"
+        return 1
+    fi
+    if ! sc_poll "${SC_BROKER_ATTEMPTS}" 2 sc_logged "${_restored}" "connected to amqp broker"; then
+        log_error "recovery: the frontend logged no reconnection"
+        return 1
+    fi
+    log_pass "recovery: the subscription is restored: ${SC_SEEN}"
+    sc_log_mark
+    _resubscribed="${SC_MARK}"
+
+    # 5. the recovery, from the same frontend process
+    if ! sc_poll "${SC_RECONCILE_ATTEMPTS}" 3 sc_reconciled "${_interrupted}" "${_resubscribed}" "${SC_RETIRED_HOST}" "${_retired_token}"; then
+        log_error "recovery: the frontend's log shows no full reconciliation dropping '${SC_RETIRED_HOST}' ('${_retired_token}'), or none since the resubscription"
+        return 1
+    fi
+    if sc_logged "${_interrupted}" "removed mapping: '${SC_RETIRED_HOST}'"; then
+        log_error "recovery: the frontend received the removal of '${SC_RETIRED_HOST}' over AMQP, so the interruption did not hold"
+        return 1
+    fi
+    log_pass "recovery: the full reconciliation dropped the stale mapping '${SC_RETIRED_HOST}' ('${_retired_token}')"
+    sc_deliver "recovery: the moved name" "http://${SC_NAMED_HOST}:${_port}/payload" "${SC_NAMED_HOST}:${_port}:127.0.0.1" \
+        replacement "${_new_token}" || return 1
+    _control="scenario-${SC_RUN}-unmapped.${SC_ZONE}"
+    _status="$(sc_get "http://${_control}:${_port}/payload" "${_control}:${_port}:127.0.0.1")"
+    if [[ "${_status}" != 404 ]] || ! grep -qF -- "${_control}" "${SC_WORK}/body" 2>/dev/null; then
+        log_error "recovery: a host the frontend never mapped answers ${_status}, not its not-found for that host"
+        return 1
+    fi
+    _status="$(sc_get "http://${SC_RETIRED_HOST}:${_port}/payload" "${SC_RETIRED_HOST}:${_port}:127.0.0.1")"
+    if [[ "${_status}" != 404 ]] || ! grep -qF -- "${SC_RETIRED_HOST}" "${SC_WORK}/body" 2>/dev/null \
+            || grep -qF -- "${_retired_token}" "${SC_WORK}/body" 2>/dev/null; then
+        log_error "recovery: the retired '${SC_RETIRED_HOST}' answers ${_status}, not the frontend's not-found for an unknown host"
+        return 1
+    fi
+    log_pass "recovery: the retired '${SC_RETIRED_HOST}' answers as a host the frontend never mapped"
+    if [[ "$(sc_process zrok2-frontend)" != "${_frontend}" || "$(sc_process zrok2-controller)" != "${_controller}" ]]; then
+        log_error "recovery: the frontend's or the controller's process changed during the scenario"
+        return 1
+    fi
+    log_pass "recovery: the same frontend and controller processes ran throughout"
+    summary_line "- recovery: with the frontend's subscription interrupted, '${SC_NAMED_HOST}' moved to a new share and '${SC_RETIRED_HOST}' retired; the frontend's full reconciliation, not AMQP, dropped the retired name, and after the restore the same frontend served the new payload under the moved name"
+}
+
+# ---- the run -----------------------------------------------------------------
+
+# sc_prepare: the zrok2 binary the candidate's controller container runs, copied out of it, after the container is
+# shown to run the candidate image and the binary to report the candidate's identity
+sc_prepare() {
+    local _id _record _cid _name _project _service _oneoff _ref _image _state _exit _identity
+    inspect_candidate "on this host" || return 1
+    if ! _id="$(compose_in_project ps -q zrok2-controller 2>/dev/null)" || [[ -z "${_id}" || "${_id}" == *[[:space:]]* ]]; then
+        log_error "the stack has no controller container to take zrok2 from"
+        return 1
+    fi
+    _record="$(docker inspect --type container --format "${CONTAINER_FORMAT}" "${_id}" 2>/dev/null)" || _record=""
+    IFS='|' read -r _cid _name _project _service _oneoff _ref _image _state _exit <<< "${_record}"
+    if [[ "${_image}" != "${CANDIDATE_IMAGE_ID}" || "${_state}" != running ]]; then
+        log_error "the controller's container is '${_state}' on the image '${_image}', not running the candidate '${CANDIDATE_IMAGE_ID}'"
+        return 1
+    fi
+    SC_WORK="$(mktemp -d)"
+    SC_ZROK2="${SC_WORK}/zrok2"
+    redacted compose_in_project cp zrok2-controller:/usr/local/bin/zrok2 "${SC_ZROK2}" || return 1
+    chmod 0755 "${SC_ZROK2}"
+    _identity="$("${SC_ZROK2}" version 2>/dev/null | sed 's/\x1b\[[0-9;]*m//g' \
+        | awk 'NF { line = $0 } END { gsub(/^[[:space:]]+|[[:space:]]+$/, "", line); print line }')"
+    check_identity "the scenarios' zrok2, copied from the controller's container" "${_identity}" || return 1
+    SC_RUN="$(head -c 32 /dev/urandom | sha256sum | cut -c1-8)"
+    SC_ZONE="${ZROK2_DNS_ZONE:-}"
+    SC_FRONTEND_PORT="${ZROK2_FRONTEND_PORT:-8080}"
+    if ! sc_value "${SC_ZONE}"; then
+        log_error "the instance's DNS zone '${SC_ZONE}' is not a plain host name"
+        return 1
+    fi
+    export ZROK2_API_ENDPOINT="http://127.0.0.1:${ZROK2_CTRL_PORT:-18080}"
+}
+
+run_scenarios() {
+    sc_prepare
+    sc_account owner
+    sc_account accessor
+    sc_private_access
+    sc_routing
+    sc_metrics
+    if (( RECOVERY )); then
+        sc_recovery
+    else
+        log_info "the recovery scenario is not run: it takes --recovery"
+        summary_line "- recovery: not run (it takes --recovery)"
+    fi
+}
+
+# sc_cleanup: releases what the scenarios created, whether they passed or not: restores the frontend's broker
+# permissions if they are cleared, stops every child (an access before the shares), deletes the reserved names and
+# disables both environments, which releases anything a child left. fails when any of it fails.
+sc_cleanup() {
+    local _status=0 _name _entry _label
+    local -a _children
+    log_section "Scenario clean up"
+    if (( SC_BROKER_BLOCKED )); then
+        if sc_broker set_permissions -p / "${SC_BROKER_USER}" '.*' '.*' '.*'; then
+            SC_BROKER_BLOCKED=0
+            log_info "restored the permissions of '${SC_BROKER_USER}'"
+        else
+            _status=1
+        fi
+    fi
+    _children=("${!SC_PID[@]}")
+    for _name in private-access "${_children[@]}"; do
+        sc_stop "${_name}" || _status=1
+    done
+    for _entry in "${SC_NAMES[@]}"; do
+        sc_zrok2 "delete-name-${_entry#* }" "${_entry%% *}" delete name "${_entry#* }" || _status=1
+    done
+    for _label in "${SC_ENABLED[@]}"; do
+        sc_zrok2 "disable-${_label}" "${_label}" disable || _status=1
+    done
+    if [[ -n "${SC_WORK}" ]] && ! rm -rf -- "${SC_WORK}"; then
+        log_error "could not remove the scenarios' work directory '${SC_WORK}'"
+        _status=1
+    fi
+    (( _status )) || log_pass "every share, access, reserved name and environment the scenarios created was released"
+    return "${_status}"
+}
+
+_sc_err() {
+    local _status=$? _command="${BASH_COMMAND}"
+    [[ "${_command}" != return* ]] || _command="a function called on this line failed"
+    log_error "FAILED at line ${BASH_LINENO[0]}: ${_command} (exit ${_status})"
+}
+
+_sc_exit() {
+    local _status=$?
+    set +o errexit
+    trap - EXIT ERR INT TERM
+    if ! sc_cleanup; then
+        log_error "the scenarios' clean up failed"
+        (( _status )) || _status=1
+    fi
+    echo >&2
+    if (( _status == 0 )); then
+        log_pass "dangerous.docker.test: scenarios PASSED${PROVENANCE_NOTE:+ (${PROVENANCE_NOTE})}"
+    else
+        log_error "dangerous.docker.test: scenarios FAILED (exit ${_status})"
+        summary_line ""
+        summary_line "**The end-to-end scenarios failed.**"
+    fi
+    exit "${_status}"
+}
+
+# ============================================================
 # Cleanup
 # ============================================================
 
@@ -792,6 +1668,12 @@ Usage: dangerous.docker.test.bash [OPTIONS]
   --diagnostics              print the stack's status, redacted, and exit
   --inventory                count what remains on a kept instance's controller, and
                              fail on a temporary resource the tests did not release
+  --scenarios                run the end-to-end scenarios on a kept instance (private
+                             access, public and named routing, metrics attribution),
+                             release what they created, and exit
+  --recovery                 with --scenarios, also run the dynamic frontend's recovery
+                             scenario, which reconfigures the frontend and interrupts its
+                             AMQP subscription
 
 State from a prior run is always destroyed at the start via 'docker compose
 down -v'. Use --keep to leave the stack running for post-mortem inspection.
@@ -807,6 +1689,8 @@ ZITI_TAG=""
 ONLY_CLEAN=0
 DIAGNOSTICS=0
 INVENTORY=0
+SCENARIOS=0
+RECOVERY=0
 while [[ $# -gt 0 ]]; do
     case "$1" in
         --source-dir)        SOURCE_DIR="$2"; shift 2 ;;
@@ -817,10 +1701,13 @@ while [[ $# -gt 0 ]]; do
         --only-clean)        ONLY_CLEAN=1; shift ;;
         --diagnostics)       DIAGNOSTICS=1; shift ;;
         --inventory)         INVENTORY=1; shift ;;
+        --scenarios)         SCENARIOS=1; shift ;;
+        --recovery)          RECOVERY=1; shift ;;
         *)                   usage ;;
     esac
 done
 
+(( ! RECOVERY || SCENARIOS )) || usage
 if [[ -z "${SOURCE_DIR}" ]]; then
     SOURCE_DIR="$(cd "${COMPOSE_PROJECT_DIR}/../../.." && pwd)"
 fi
@@ -859,6 +1746,26 @@ if (( INVENTORY )); then
         log_error "dangerous.docker.test: inventory FAILED"
         exit 1
     fi
+    exit 0
+fi
+
+# run on a kept stack once the Python tests have finished, before the inventory. the candidate is identified as for a
+# deployment, and the scenarios run the zrok2 binary of the controller container that runs its image. whatever the
+# outcome, they release what they created on the way out (_sc_exit), and the run's result is theirs and their clean
+# up's.
+if (( SCENARIOS )); then
+    trap - EXIT ERR
+    log_section "End-to-end scenarios"
+    register_env_secrets
+    if ! resolve_candidate "${SOURCE_DIR}" "${EXPECTED_REVISION}" no; then
+        log_error "dangerous.docker.test: scenarios FAILED (the candidate could not be identified)"
+        exit 1
+    fi
+    trap '_sc_exit' EXIT
+    trap '_sc_err' ERR
+    trap 'exit 130' INT
+    trap 'exit 143' TERM
+    run_scenarios
     exit 0
 fi
 

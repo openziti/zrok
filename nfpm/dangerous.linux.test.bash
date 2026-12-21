@@ -381,6 +381,7 @@ select 'inventory', 'account', case
         when email like 'example-%@zrok.internal' then 'python-example'
         when email like 'integ-testintegration%@zrok.internal' then 'go-integration'
         when email = 'test@example.com' then 'linux-test'
+        when email like 'scenario-%@zrok.internal' then 'scenario'
         else 'unexpected' end, count(*)
     from accounts where not deleted group by 3
 union all
@@ -427,7 +428,8 @@ verify_inventory() {
                 _found+="${_kind} "
                 _verdict="released"
                 (( _count == 0 )) || _verdict="not released" ;;
-            account/canary|account/python-integration|account/python-example|account/go-integration|account/linux-test)
+            account/canary|account/python-integration|account/python-example|account/go-integration|account/linux-test|\
+            account/scenario)
                 _verdict="retained test account" ;;
             name/canary-reserved)
                 _verdict="retained: the canary's reserved name" ;;

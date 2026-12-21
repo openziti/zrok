@@ -35,6 +35,11 @@
 # 'compose up' creates the project's network and volumes, in $FAKE_STATE/networks and volumes, each labelled with the
 # project, and 'down' removes the network, and with -v the volumes. 'ps', 'network ls' and 'volume ls' list them by
 # that label. 'compose exec postgresql psql' answers the inventory (fake_inventory) while the database runs.
+#
+# for the end-to-end scenarios, 'compose cp' copies the zrok2 of the controller's container: a fake zrok2 reporting
+# the identity of the image that container runs. the frontend's configuration, its restart and its log, the broker's
+# rabbitmqctl and InfluxDB's usage of a share answer from the fake world (fakelib.bash). 'inspect' shows a container's
+# process, which a restart of the frontend replaces.
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
@@ -356,6 +361,80 @@ compose_run() {
     exit "${status}"
 }
 
+# ---- the scenarios ----------------------------------------------------------
+
+# fake_broker <rabbitmqctl arguments...>: the broker's side of the frontend's subscription
+fake_broker() {
+    local user pid
+    fake_world
+    case "$1" in
+        add_user)
+            fake_consume broker-user-password "$3"
+            printf '%s' "$3" > "${W}/broker-password"
+            echo "Adding user \"$2\" ..." ;;
+        set_permissions)
+            if fake_fails frontend-restarts && [[ -e "${W}/was-cleared" ]]; then
+                fake_frontend_restart
+            fi
+            : > "${W}/permitted" ;;
+        clear_permissions)
+            rm -f "${W}/permitted"
+            : > "${W}/was-cleared" ;;
+        close_connection)
+            if [[ "$2" == "<rabbit@broker.9.0>" ]] && ! fake_fails broker-close-ignored; then
+                rm -f "${W}/subscribed"
+                fake_frontend_log "consume error: message channel closed"
+                fake_frontend_tick
+            fi ;;
+        -q)
+            fake_frontend_tick
+            user="$(cat "${W}/frontend-user")"
+            case "$2 ${3:-} ${4:-}" in
+                "list_queues name consumers")
+                    printf 'events\t0\n'
+                    if [[ -e "${W}/subscribed" ]]; then
+                        printf 'frontend-%s-0f8e9d1c-2b3a-4c5d-8e7f-a1b2c3d4e5f6\t1\n' "${FAKE_FRONTEND_TOKEN}"
+                    fi
+                    ;;
+                "list_connections user "|"list_connections user pid")
+                    pid=""
+                    [[ "${4:-}" == pid ]] && pid=$'\t<rabbit@broker.1.0>'
+                    printf 'guest%s\nguest%s\n' "${pid}" "${pid}"
+                    if [[ -e "${W}/subscribed" && "${user}" != guest ]]; then
+                        [[ "${4:-}" == pid ]] && pid=$'\t<rabbit@broker.9.0>'
+                        printf '%s%s\n' "${user}" "${pid}"
+                    fi ;;
+                *)
+                    unexpected compose exec rabbitmq rabbitmqctl "$@" ;;
+            esac ;;
+    esac
+    return 0
+}
+
+# fake_influx_xfer <query>: a share's transfers, as 'influx query --raw' prints them: annotated CSV, CRLF line ends
+fake_influx_xfer() {
+    local re='r[.]share == "([a-z0-9]+)"' token="" f bytes env acct backend frontend
+    fake_world
+    [[ "$1" =~ ${re} ]] && token="${BASH_REMATCH[1]}"
+    printf '#group,false,false,true,true,true,true,false\r\n#datatype,string,long,string,string,string,string,long\r\n'
+    printf '#default,_result,,,,,,\r\n,result,table,acctId,envId,namespace,share,_value\r\n'
+    if fake_fails metrics-unrelated; then
+        printf ',,0,1,1,backend,canaryshr,9999999\r\n,,1,1,1,frontend,canaryshr,9999999\r\n\r\n'
+        return 0
+    fi
+    f="${W}/shares/${token}"
+    [[ -n "${token}" && -f "${W}/xfer/${token}" && -f "${f}" ]] || { printf '\r\n'; return 0; }
+    bytes="$(awk '{ n += $1 } END { print n }' "${W}/xfer/${token}")"
+    env="$(fake_field "${f}" env)"
+    acct="$(fake_field "${f}" acct)"
+    backend=$(( bytes + bytes / 20 ))
+    frontend=$(( bytes + bytes / 10 ))
+    fake_fails metrics-thin && backend=100 frontend=120
+    fake_fails metrics-misattributed && env=$(( env + 1 ))
+    printf ',,0,%s,%s,backend,%s,%s\r\n' "${acct}" "${env}" "${token}" "${backend}"
+    printf ',,1,%s,%s,frontend,%s,%s\r\n\r\n' "${acct}" "$(fake_field "${f}" env)" "${token}" "${frontend}"
+}
+
 # ---- commands ---------------------------------------------------------------
 
 case "${1:-}" in
@@ -383,6 +462,14 @@ case "${1:-}" in
         [[ "${1:-}" == --format ]] || unexpected inspect "$@"
         format="$2"
         shift 2
+        if [[ "${format}" == *State.StartedAt* ]]; then
+            f="$(container_file "${1:-}")" || { echo "Error: No such container: ${1:-}" >&2; exit 1; }
+            gen=0
+            [[ "$(container_field "${f}" service)" == zrok2-frontend && -f "${FAKE_STATE}/counter-frontend-generation" ]] \
+                && gen="$(cat "${FAKE_STATE}/counter-frontend-generation")"
+            printf '%s|%s|2026-01-01T00:00:%02dZ\n' "$(container_field "${f}" id)" "$(( 4000 + gen ))" "${gen}"
+            exit 0
+        fi
         if [[ "${format}" == *com.docker.compose.oneoff* ]]; then
             for c in "$@"; do
                 f="$(container_file "${c}")" || { echo "Error: No such container: ${c}" >&2; exit 1; }
@@ -481,6 +568,28 @@ case "${cmd}" in
         exit 0 ;;
     restart)
         fake_command_line
+        [[ " $* " == *" zrok2-frontend "* ]] && fake_frontend_restart
+        exit 0 ;;
+    cp)
+        # the zrok2 the controller's container runs: the fake, reporting the identity of that container's image
+        [[ "${1:-}" == zrok2-controller:/usr/local/bin/zrok2 && -n "${2:-}" ]] || unexpected compose cp "$@"
+        f="${containers}/${project}-zrok2-controller-1"
+        [[ -f "${f}" ]] || { echo "service \"zrok2-controller\" is not running" >&2; exit 1; }
+        hex="$(container_field "${f}" image)"
+        printf '#!/usr/bin/env bash\nFAKE_ZROK2_IDENTITY=%q exec %q "$@"\n' "$(image_field "${hex#sha256:}" identity)" \
+            "$(dirname "$(readlink -f "$0")")/zrok2" > "$2"
+        exit 0 ;;
+    logs)
+        if [[ " $* " == *" --no-log-prefix zrok2-frontend "* ]]; then
+            fake_world
+            fake_frontend_tick
+            fake_reconcile
+            cat "${W}/frontend.log"
+            exit 0
+        fi
+        mapfile -t secrets <<< "$(fake_service_secrets)"
+        { fake_leak "${secrets[@]}"; fake_command_line; } | sed 's/^/zrok2-init-1  | /'
+        echo "zrok2-controller-1  | [INFO] controller started"
         exit 0 ;;
     up)
         compose_up "$@"
@@ -489,15 +598,16 @@ case "${cmd}" in
         compose_run "$@" ;;
     ps)
         if [[ "$*" == *-q* ]]; then
-            project_containers 0 | while read -r f; do container_field "${f}" id; done
+            want="${*: -1}"
+            [[ "${want}" == -* ]] && want=""
+            project_containers 0 | while read -r f; do
+                if [[ -z "${want}" || "$(container_field "${f}" service)" == "${want}" ]]; then
+                    container_field "${f}" id
+                fi
+            done
         else
             printf 'zrok2-init state=exited health= exit=1\nzrok2-controller state=running health=healthy exit=0\n'
         fi
-        exit 0 ;;
-    logs)
-        mapfile -t secrets <<< "$(fake_service_secrets)"
-        { fake_leak "${secrets[@]}"; fake_command_line; } | sed 's/^/zrok2-init-1  | /'
-        echo "zrok2-controller-1  | [INFO] controller started"
         exit 0 ;;
     exec)
         [[ "${1:-}" == "-T" ]] && shift
@@ -521,6 +631,19 @@ case "${cmd}" in
                 exit 0 ;;
             "zrok2-controller curl")
                 exit 0 ;;
+            "zrok2-controller sh")
+                # the scenarios' change of the frontend's configuration: the broker user, with its password on
+                # standard input, and the reconciliation interval
+                fake_world
+                password="$(cat)"
+                fake_consume frontend-config:broker-password "${password}"
+                if fake_fails frontend-config; then
+                    echo "sed: can't create temp file '/var/lib/zrok2/config/sedXXXX': Permission denied" >&2
+                    exit 1
+                fi
+                printf '%s' "${@: -2:1}" > "${W}/configured-user"
+                echo "${FAKE_FRONTEND_TOKEN}"
+                exit 0 ;;
             "postgresql psql")
                 if [[ "$(container_field "${containers}/${project}-postgresql-1" state 2>/dev/null)" != running ]]; then
                     echo "service \"postgresql\" is not running" >&2
@@ -529,15 +652,25 @@ case "${cmd}" in
                 fake_inventory
                 exit ;;
             "influxdb influx")
-                token=""
+                token="" query="${3:-}"
                 while (( $# )); do
                     [[ "$1" == "--token" ]] && token="$2"
                     shift
                 done
                 fake_consume influx-query "${token}"
+                if [[ "${query}" == *'r._measurement == "xfer"'* ]]; then
+                    fake_influx_xfer "${query}"
+                    exit 0
+                fi
                 fake_fails metrics || printf ',result,table,_value\n,_result,0,12\n'
                 exit 0 ;;
             "rabbitmq rabbitmqctl")
+                case "${2:-}" in
+                    -q|add_user|set_permissions|clear_permissions|close_connection)
+                        shift
+                        fake_broker "$@"
+                        exit ;;
+                esac
                 mapfile -t secrets <<< "$(fake_service_secrets)"
                 printf 'Timeout: 60.0 seconds ...\nevents\t0\n'
                 fake_leak "${secrets[@]}"

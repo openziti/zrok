@@ -3,6 +3,11 @@ name: Integration Tests
 
 on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
+    inputs:
+      recovery:
+        description: also run the dynamic frontend recovery scenario, which interrupts its AMQP subscription
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
@@ -35,7 +40,7 @@ jobs:
   docker-compose:
     name: Docker Compose + Python SDK
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
@@ -138,6 +143,22 @@ jobs:
           fi
           export ZROK2_ADMIN_TOKEN
           bash sdk/python/examples/test-examples.bash
+
+      # what the canary and the tests leave out, with the zrok2 binary of the candidate's controller container: private
+      # access between two accounts' environments, public and named routing with unique payloads, and the metrics of
+      # that traffic attributed in InfluxDB. a manual dispatch with 'recovery' also interrupts the dynamic frontend's
+      # AMQP subscription and checks what it recovers. everything the scenarios create is released, passed or failed,
+      # before the inventory counts what remains.
+      - name: Run end-to-end scenarios
+        env:
+          RECOVERY: ${{ inputs.recovery && 'true' || 'false' }}
+        run: |
+          ARGS=(--scenarios --expected-revision "${{ github.sha }}")
+          if [[ "${RECOVERY}" == "true" ]]; then
+            ARGS+=(--recovery)
+          fi
+          bash docker/compose/zrok2-instance/dangerous.docker.test.bash "${ARGS[@]}"
+        timeout-minutes: 10
 
       # what the canary, the tests and the examples left on the controller, read-only from its database. it fails
       # unless every temporary environment, share and access was released; the test accounts and the canary's reserved

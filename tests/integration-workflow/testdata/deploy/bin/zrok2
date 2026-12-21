@@ -5,11 +5,116 @@
 # which on a runner must already be registered for masking, and prints it. 'test endpoint' and
 # 'share public' run until stopped. FAKE_FAIL 'canary' and 'enable' fail those commands. 'version' reports the build
 # identity of the installed zrok2 package (fake_installed_identity).
+#
+# for the end-to-end scenarios it also acts on the fake world (fakelib.bash): a scenario account is recorded, 'enable'
+# and 'disable' create and remove an environment for HOME, 'create name' and 'delete name' a reserved name, and 'share
+# public' or 'share private' with the web backend, and 'access private', run until SIGINT, which releases them. each
+# logs its endpoint as dl does when its output is not a terminal, in JSON.
 set -o errexit -o nounset -o pipefail
 # shellcheck source=../fakelib.bash
 source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
 fake_record "zrok2 ${1:-} ${2:-}"
 forever() { exec "$(command -pv sleep)" 60; }
+
+# until_stopped <release>: runs until SIGINT or SIGTERM, then runs the release and exits 0, as zrok2 does. a wait is
+# interrupted by a trapped signal at once. it gives up after two minutes, so that a fixture the script never stops
+# does not outlive the test.
+until_stopped() {
+    # shellcheck disable=SC2064
+    trap "$1; kill \${sleeper} 2>/dev/null; exit 0" INT TERM
+    command -p sleep 120 &
+    sleeper=$!
+    wait "${sleeper}"
+    exit 0
+}
+
+# the environment of HOME, which a scenario command needs
+scenario_env() {
+    fake_world
+    ENVF="${W}/envs/$(fake_home_key)"
+    [[ -f "${ENVF}" ]] || { echo "unable to load environment; did you 'zrok2 enable'?" >&2; exit 1; }
+}
+
+# share_option <option> <arguments...>: the value of an option
+share_option() {
+    local want="$1"
+    shift
+    while (( $# )); do
+        [[ "$1" == "${want}" ]] && { printf '%s' "$2"; return 0; }
+        shift
+    done
+    return 1
+}
+
+# share_grants <arguments...>: the accounts a private share admits besides its owner's, as the controller keeps them:
+# every --access-grant, or 'open' with --open, since 'share private' is closed by default
+share_grants() {
+    local grants=" "
+    while (( $# )); do
+        case "$1" in
+            --open)         printf 'open'; return 0 ;;
+            --access-grant) grants+="$2 "; shift ;;
+        esac
+        shift
+    done
+    printf '%s' "${grants}"
+}
+
+# scenario_share <public|private> <arguments...>: a share of a directory with the web backend
+scenario_share() {
+    local mode="$1" dir="$4" token host selection
+    scenario_env
+    token="shr$(fake_next share)"
+    if selection="$(share_option --name-selection "$@")"; then
+        host="${selection#public:}.${FAKE_ZONE}"
+        [[ -f "${W}/names/${selection#public:}" ]] || { echo "name '${selection#public:}' not found" >&2; exit 1; }
+    else
+        host="${token}.${FAKE_ZONE}"
+    fi
+    printf 'state=live\nenv=%s\nacct=%s\ndir=%s\nhost=%s\nmode=%s\ngrants=%s\n' "$(fake_field "${ENVF}" env)" \
+        "$(fake_field "${ENVF}" acct)" "${dir}" "${host}" "${mode}" "$(share_grants "$@")" > "${W}/shares/${token}"
+    fake_command_line
+    if [[ "${mode}" == public ]]; then
+        printf '%s' "${token}" > "${W}/ctrl/${host}"
+        fake_publish bind "${host}" "${token}"
+        printf '{"level":"INFO","msg":"access your zrok share at the following endpoints:\\n %s"}\n' "${host}"
+    else
+        printf '{"level":"INFO","msg":"allow other to access your share with the following command:\\nzrok2 access private %s"}\n' "${token}"
+    fi
+    SHARE_TOKEN="${token}" SHARE_HOST="${host}" SHARE_MODE="${mode}"
+    until_stopped release_share
+}
+
+release_share() {
+    fake_fails share-not-released && return 0
+    sed -i 's/^state=.*/state=released/' "${W}/shares/${SHARE_TOKEN}"
+    if [[ "${SHARE_MODE}" == public ]]; then
+        rm -f "${W}/ctrl/${SHARE_HOST}"
+        fake_publish unbind "${SHARE_HOST}"
+    fi
+}
+
+scenario_access() {
+    local token="$3" port grants
+    scenario_env
+    [[ "$(fake_field "${W}/shares/${token}" state 2>/dev/null)" == live ]] || { echo "share '${token}' not found" >&2; exit 1; }
+    # a closed share admits its owner's account and the accounts granted access, as controller/access.go does
+    grants="$(fake_field "${W}/shares/${token}" grants)"
+    if [[ "${grants}" != open && "$(fake_field "${W}/shares/${token}" acct)" != "$(fake_field "${ENVF}" acct)" \
+            && "${grants}" != *" $(fake_field "${ENVF}" email) "* ]]; then
+        echo "[ERROR]: unable to access ([POST /access][401] accessUnauthorized)" >&2
+        exit 1
+    fi
+    port=$(( 8080 + $(fake_next access-port) ))
+    printf 'token=%s\nemail=%s\n' "${token}" "$(fake_field "${ENVF}" email)" > "${W}/accesses/${port}"
+    printf '{"level":"INFO","msg":"access the zrok share at the following endpoint: http://127.0.0.1:%s"}\n' "${port}"
+    ACCESS_PORT="${port}"
+    until_stopped release_access
+}
+
+release_access() {
+    fake_fails access-not-released || rm -f "${W}/accesses/${ACCESS_PORT}"
+}
 case "${1:-} ${2:-}" in
     "version "*)
         # the banner the real CLI prints above its version, with a line that would act as a workflow command, and the
@@ -26,9 +131,17 @@ case "${1:-} ${2:-}" in
                 exit 2
             fi
         fi
+        if [[ "${4}" == scenario-* ]]; then
+            fake_consume create-account:scenario-password "${5}"
+        fi
         fake_command_line >&2
-        token="SYNTHSECRETacct$(fake_next account)"
+        n="$(fake_next account)"
+        token="SYNTHSECRETacct${n}"
         fake_service_log "${token}" "${5}"
+        if [[ "${4}" == scenario-* ]]; then
+            fake_world
+            printf '%s' "${4}" > "${W}/accounts/${n}"
+        fi
         echo "${token}" ;;
     "enable "*)
         fake_consume enable "${2}" 40
@@ -39,6 +152,12 @@ case "${1:-} ${2:-}" in
         fake_service_log "${2}"
         fake_command_line
         echo "enabling with account token ${2}"
+        n="${2#SYNTHSECRETacct}"
+        if [[ -d "${FAKE_STATE}/world" && -f "${FAKE_STATE}/world/accounts/${n}" ]]; then
+            fake_world
+            printf 'env=%s\nacct=%s\nemail=%s\n' "$(( 100 + $(fake_next environment) ))" "${n}" \
+                "$(cat "${W}/accounts/${n}")" > "${W}/envs/$(fake_home_key)"
+        fi
         echo "the zrok environment was successfully enabled..." ;;
     "test canary")
         fake_command_line
@@ -51,14 +170,44 @@ case "${1:-} ${2:-}" in
         forever ;;
     "create name")
         fake_command_line
+        if [[ "${3:-}" == scenario-* ]]; then
+            scenario_env
+            : > "${W}/names/${3}"
+        fi
         echo "created name '${3:-}'" ;;
+    "delete name")
+        scenario_env
+        [[ -f "${W}/names/${3:-}" ]] || { echo "name '${3:-}' not found" >&2; exit 1; }
+        rm -f "${W}/names/${3}"
+        echo "deleted name '${3}'" ;;
+    "share private")
+        scenario_share private "$@" ;;
+    "access private")
+        scenario_access "$@" ;;
     "share public")
+        if [[ " $* " == *" --backend-mode web "* ]]; then
+            scenario_share public "$@"
+        fi
         echo "share ready" >&2
         fake_command_line >&2
         : > "${FAKE_STATE}/share-ready"
         forever ;;
     "disable "*)
         fake_command_line
+        if [[ -d "${FAKE_STATE}/world" && -f "${FAKE_STATE}/world/envs/$(fake_home_key)" ]]; then
+            scenario_env
+            # disabling releases what the environment still holds
+            for f in "${W}"/shares/*; do
+                [[ -f "${f}" && "$(fake_field "${f}" env)" == "$(fake_field "${ENVF}" env)" ]] || continue
+                sed -i 's/^state=.*/state=released/' "${f}"
+                rm -f "${W}/ctrl/$(fake_field "${f}" host)"
+            done
+            for f in "${W}"/accesses/*; do
+                [[ -f "${f}" && "$(fake_field "${f}" email)" == "$(fake_field "${ENVF}" email)" ]] || continue
+                rm -f "${f}"
+            done
+            rm -f "${ENVF}"
+        fi
         echo "environment disabled" ;;
     *)
         echo "fake zrok2: unexpected '$*'" >&2
