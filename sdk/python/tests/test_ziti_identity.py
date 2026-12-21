@@ -2,10 +2,12 @@
 
 openziti 1.5 and later return '(context, status)' from openziti.load, where earlier releases returned the context
 alone. Each path must bind or dial with the context in both shapes, and must refuse an identity whose status says it
-did not load. The substitutes stand in for the native library at the boundary the Python layer calls (openziti.zitilib),
-so the layer's own context, socket and monkeypatch code runs as installed."""
+did not load. The Listener must wait in accept for a client, although binding leaves its socket non-blocking. The
+substitutes stand in for the native library at the boundary the Python layer calls (openziti.zitilib), so the layer's
+own context, socket and monkeypatch code runs as installed."""
 
 import errno
+import os
 import socket
 
 import pytest
@@ -59,6 +61,7 @@ class Native:
         self.loaded = []
         self.bound = []
         self.listening = []
+        self.accepted = []
         self.dialed = []
         self.address_dials = []
 
@@ -72,9 +75,20 @@ class Native:
 
     def bind(self, fd, ztx, service, terminator=None):
         self.bound.append((ztx, service))
+        # the c sdk (1.18.3, which openziti 1.7.1 bundles) bridges a bound socket with its descriptor left non-blocking
+        # on posix
+        os.set_blocking(fd, False)
 
     def listen(self, fd, backlog):
         self.listening.append(fd)
+
+    def accept(self, fd):
+        # called before any client arrives: the native accept fails at once on a non-blocking socket, which the layer
+        # raises as BlockingIOError, and on a blocking one waits until the client arrives
+        if not os.get_blocking(fd):
+            raise BlockingIOError()
+        self.accepted.append(fd)
+        return PySocket(socket.AF_INET, socket.SOCK_STREAM).detach(), ("client", 0)
 
     def connect(self, fd, ztx, service, terminator=None):
         self.dialed.append((ztx, service))
@@ -97,6 +111,7 @@ def native(monkeypatch):
     monkeypatch.setattr(zl, "ziti_close", lambda fd: None)
     monkeypatch.setattr(zl, "bind", n.bind)
     monkeypatch.setattr(zl, "listen", n.listen)
+    monkeypatch.setattr(zl, "accept", n.accept)
     monkeypatch.setattr(zl, "connect", n.connect)
     monkeypatch.setattr(zl, "connect_addr", n.connect_addr)
     # openziti's monkeypatch does not restore socket.socket on exit
@@ -149,6 +164,17 @@ class TestLoadedIdentity:
         assert native.loaded == [root.path]
         assert native.bound == [(HANDLE, TOKEN)]
         assert len(native.listening) == 1
+
+    def test_the_listener_waits_for_a_client(self, root, native):
+        with zrok2.listener.Listener(TOKEN, root) as server:
+            try:
+                conn, peer = server.accept()
+                conn.close()
+            finally:
+                PySocket.close(server)
+
+        assert peer == ("client", 0)
+        assert len(native.accepted) == 1
 
     def test_the_dialer_dials_the_share_by_name(self, root, native, shape):
         client = zrok2.dialer.Dialer(TOKEN, root)

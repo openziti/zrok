@@ -50,6 +50,10 @@ def copyto():
     with open(rendezvous(token), "w") as f:
         f.write(str(server.getsockname()[1]))
     print("access your pastebin using 'pastebin.py pastefrom " + token + "'")
+    if m == "exit-after-ready":
+        server.close()
+        print("simulated listener failure", file=sys.stderr)
+        sys.exit(1)
     while not stop["requested"]:
         conn, _ = server.accept()
         with conn:

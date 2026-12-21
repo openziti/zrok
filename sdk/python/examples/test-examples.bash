@@ -122,22 +122,22 @@ reap() {
     forget_child "$1"
 }
 
-# wait_ready <name> <pid> <file> <pattern>; returns when the pattern appears, fails if the child exits first or the
-# readiness timeout passes
+# wait_ready <name> <pid> <file> <pattern> [<log>]; returns when the pattern appears, fails if the child exits first or
+# the readiness timeout passes, showing the log (by default the file)
 wait_ready() {
-    local name="$1" pid="$2" file="$3" pattern="$4" deadline=$(( SECONDS + READY_TIMEOUT + 1 ))
+    local name="$1" pid="$2" file="$3" pattern="$4" log="${5:-$3}" deadline=$(( SECONDS + READY_TIMEOUT + 1 ))
     while (( SECONDS < deadline )); do
         if grep -q -- "${pattern}" "${file}" 2>/dev/null; then
             return 0
         fi
         if ! kill -0 "${pid}" 2>/dev/null; then
             reap "${pid}"
-            show_log "${name}" "${file}"
+            show_log "${name}" "${log}"
             fail "${name}: exited with status ${CHILD_STATUS} before it was ready"
         fi
         sleep 0.2
     done
-    show_log "${name}" "${file}"
+    show_log "${name}" "${log}"
     fail "${name}: not ready after ${READY_TIMEOUT}s"
 }
 
@@ -362,9 +362,22 @@ new_home pastebin
 start_child copyto "${HOME_DIR}" "${WORK}/pastebin/input" "${WORK}/pastebin/copyto.log" "${WORK}/pastebin/copyto.err" \
     "${PYTHON}" "${SCRIPT_DIR}/pastebin/pastebin.py" copyto
 COPYTO_PID="${CHILD_PID}"
-wait_ready copyto "${COPYTO_PID}" "${WORK}/pastebin/copyto.log" "pastebin.py pastefrom "
+wait_ready copyto "${COPYTO_PID}" "${WORK}/pastebin/copyto.log" "pastebin.py pastefrom " "${WORK}/pastebin/copyto.err"
 SHARE_TOKEN="$(sed -n "s/.*pastebin.py pastefrom \([^' ]*\).*/\1/p" "${WORK}/pastebin/copyto.log" | head -n 1)"
 [[ -n "${SHARE_TOKEN}" ]] || fail "copyto: no share token in its output"
+
+# pastefrom_failed <n> <message>; fails a pastefrom, showing what both sides logged. a copyto that is no longer running
+# is reported with its status, since the receiver cannot succeed without it
+pastefrom_failed() {
+    local n="$1" message="$2"
+    show_log "pastefrom-${n}" "${WORK}/pastebin/pastefrom-${n}.err"
+    show_log copyto "${WORK}/pastebin/copyto.err"
+    if ! kill -0 "${COPYTO_PID}" 2>/dev/null; then
+        reap "${COPYTO_PID}"
+        log_error "copyto: exited with status ${CHILD_STATUS} before pastefrom-${n} finished"
+    fi
+    fail "pastefrom-${n}: ${message}"
+}
 
 # pastefrom <n>; runs one pastefrom in copyto's environment and requires the exact content
 pastefrom() {
@@ -375,18 +388,16 @@ pastefrom() {
     if ! wait_exit "${pid}" "${READY_TIMEOUT}"; then
         kill -KILL "${pid}" 2>/dev/null || true
         reap "${pid}"
-        show_log "pastefrom-$1" "${err}"
-        fail "pastefrom-$1: did not finish within ${READY_TIMEOUT}s"
+        pastefrom_failed "$1" "did not finish within ${READY_TIMEOUT}s"
     fi
     if (( CHILD_STATUS != 0 )); then
-        show_log "pastefrom-$1" "${err}"
-        fail "pastefrom-$1: exited with status ${CHILD_STATUS}"
+        pastefrom_failed "$1" "exited with status ${CHILD_STATUS}"
     fi
     # pastefrom prints what it received followed by one newline
     got="${WORK}/pastebin/got-$1"
     head -c "$(( $(wc -c < "${out}") - 1 ))" "${out}" > "${got}" 2>/dev/null || true
     if ! cmp -s "${got}" "${WORK}/pastebin/input" || [[ "$(tail -c 1 "${out}" | od -An -tx1 | tr -d ' ')" != "0a" ]]; then
-        fail "pastefrom-$1: received $(wc -c < "${out}" | tr -d ' ') bytes that do not match the $(wc -c < "${WORK}/pastebin/input" | tr -d ' ') supplied"
+        pastefrom_failed "$1" "received $(wc -c < "${out}" | tr -d ' ') bytes that do not match the $(wc -c < "${WORK}/pastebin/input" | tr -d ' ') supplied"
     fi
 }
 

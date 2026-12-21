@@ -9,6 +9,7 @@ import zrok2.dialer
 from zrok2.model import AccessRequest, ShareRequest
 import signal
 import threading
+import traceback
 
 sys.path.insert(0, os.path.join(os.path.dirname(__file__), '..'))
 from common import get_root  # noqa: E402
@@ -17,7 +18,7 @@ exit_signal = threading.Event()
 
 
 def signal_handler(signum, frame):
-    print("\nCtrl-C detected. Next connection will close server")
+    print("\nCtrl-C detected. Next connection will close server", file=sys.stderr)
     exit_signal.set()
 
 
@@ -32,21 +33,22 @@ class copyto:
                 Target="pastebin"
             ))
         except Exception as e:
-            print("unable to create share", e)
+            print("unable to create share", e, file=sys.stderr)
             sys.exit(1)
 
         def removeShare():
             try:
                 zrok2.share.DeleteShare(root, shr)
             except Exception as e:
-                print("unable to delete share", e)
+                print("unable to delete share", e, file=sys.stderr)
                 sys.exit(1)
         atexit.register(removeShare)
 
         data = self.loadData()
-        print("access your pastebin using 'pastebin.py pastefrom " + shr.Token + "'")
 
         with zrok2.listener.Listener(shr.Token, root) as server:
+            # announce the share only once it is listening
+            print("access your pastebin using 'pastebin.py pastefrom " + shr.Token + "'")
             while not exit_signal.is_set():
                 conn, peer = server.accept()
                 with conn:
@@ -62,6 +64,7 @@ class copyto:
 
 
 def pastefrom(options):
+    # stdout carries only the pasted content; everything else goes to stderr
     root = get_root()
 
     try:
@@ -69,20 +72,37 @@ def pastefrom(options):
             ShareToken=options.shrToken,
         ))
     except Exception as e:
-        print("unable to create access", e)
+        print("unable to create access", e, file=sys.stderr)
         sys.exit(1)
 
     def removeAccess():
         try:
             zrok2.access.DeleteAccess(root, acc)
         except Exception as e:
-            print("unable to delete access", e)
+            print("unable to delete access", e, file=sys.stderr)
             sys.exit(1)
     atexit.register(removeAccess)
 
     client = zrok2.dialer.Dialer(options.shrToken, root)
-    data = client.recv(1024)
+    with client:
+        data = client.recv(1024)
+    if not data:
+        print("nothing was received from the share", file=sys.stderr)
+        sys.exit(1)
     print(data.decode('utf-8'))
+
+
+def run(options):
+    """Runs the command, returning its exit status. A thread does not pass on an exception, or the status of
+    sys.exit, so the main thread exits with it."""
+    try:
+        options.func(options)
+    except SystemExit as e:
+        return e.code
+    except BaseException:
+        traceback.print_exc()
+        return 1
+    return 0
 
 
 if __name__ == "__main__":
@@ -101,7 +121,9 @@ if __name__ == "__main__":
     options = parser.parse_args()
     signal.signal(signal.SIGINT, signal_handler)
     # Create a separate thread to run the server so we can respond to ctrl-c when in 'accept'
-    server_thread = threading.Thread(target=options.func, args=[options])
+    status = []
+    server_thread = threading.Thread(target=lambda: status.append(run(options)))
     server_thread.start()
 
     server_thread.join()
+    sys.exit(status[0] if status else 1)
