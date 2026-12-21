@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# stands in for sudo in the directory listing step's tests. it runs cat, and cat alone, on paths under $FAKE_ROOT;
+# anything else is refused, recorded in $FAKE_STATE/refused, and fails the test.
+set -o errexit -o nounset -o pipefail
+printf 'sudo %s\n' "$*" >> "${FAKE_STATE}/calls"
+refuse() { echo "fake sudo: refusing '$*'" >&2; printf 'sudo %s\n' "$*" >> "${FAKE_STATE}/refused"; exit 99; }
+[[ "${1:-}" == cat ]] || refuse "$@"
+shift
+for a in "$@"; do
+    [[ "${a}" == "${FAKE_ROOT}"/* ]] || refuse cat "$@"
+done
+exec cat "$@"

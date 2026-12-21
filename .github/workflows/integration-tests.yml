@@ -21,6 +21,8 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/integration-workflow/**'
       - 'tests/account-scenario/**'
       - 'tests/oidc-scenario/**'
+      - 'tests/listing-scenario/**'
+      - 'tests/browser/**'
   push:
     branches: [main]
     paths:
@@ -33,6 +35,8 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/integration-workflow/**'
       - 'tests/account-scenario/**'
       - 'tests/oidc-scenario/**'
+      - 'tests/listing-scenario/**'
+      - 'tests/browser/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -292,6 +296,24 @@ jobs:
           ZROK2_API_ENDPOINT: http://127.0.0.1:18080
           RESULTS: ${{ runner.temp }}/oidc-scenario.json
         run: bash tests/oidc-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 10
+
+      # the default directory listing of a 'zrok2 share public --backend-mode web' share and of a '--backend-mode
+      # caddy' share using 'file_server browse', as a real browser sees it over HTTPS: the scenario runs both shares
+      # from the installed candidate for a synthetic account, and browses each in a headless Chrome with a fresh
+      # profile, through a TLS front on loopback whose test authority that browser alone trusts, the instance's
+      # frontend and the OpenZiti network. it checks the listing, the zrok and Caddy branding in both color schemes,
+      # both layouts, navigation, sorting, filtering, previews and a download at desktop and narrow widths, and that a
+      # deliberately wrong payload, missing branding, a broken preview and a policy violation each fail their check.
+      # it runs before the account scenarios, which restart the controller. the account is retained, as the
+      # inventory's scenario class; its environment and shares are released, and the browser, front and share
+      # workers stopped.
+      - name: Run directory listing scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/listing-scenario.json
+        run: bash tests/listing-scenario/dangerous.linux.bash --disposable-instance
         timeout-minutes: 10
 
       # registration, password reset and a bandwidth warning, end to end through the controller's own mail. the

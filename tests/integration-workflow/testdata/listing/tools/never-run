@@ -1,0 +1,6 @@
+#!/usr/bin/env bash
+# stands in for the browser and certutil in the directory listing step's tests, linked under their names. the step
+# only finds them and hands them to the scenario, which the fake go replaces; running one is refused, recorded in
+# $FAKE_STATE/refused, and fails the test.
+printf '%s %s\n' "$(basename "$0")" "$*" >> "${FAKE_STATE}/refused"
+exit 99
