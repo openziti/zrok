@@ -89,7 +89,8 @@ type accountRun struct {
 	masks  []string
 }
 
-// run runs the workflow step's script with the step's environment, or the script itself with args when given
+// run runs the workflow step's script with the step's environment, or the script itself with args when given; an
+// empty override removes the variable
 func (r *accountRepo) run(t *testing.T, overrides map[string]string, args ...string) accountRun {
 	t.Helper()
 	step := loadStep(t, "linux-deploy", accountStepName)
@@ -111,6 +112,10 @@ func (r *accountRepo) run(t *testing.T, overrides map[string]string, args ...str
 		vars[k] = strings.ReplaceAll(v.(string), "${{ runner.temp }}", r.runnerTemp)
 	}
 	for k, v := range overrides {
+		if v == "" {
+			delete(vars, k)
+			continue
+		}
 		vars[k] = v
 	}
 	var env []string
@@ -372,6 +377,31 @@ func TestAccountScenarioStep(t *testing.T) {
 			t.Error("the scenario ran")
 		}
 		r.noCredentials(t, res)
+		r.leftBehind(t)
+	})
+
+	t.Run("refuses without the frontend port, changing nothing", func(t *testing.T) {
+		t.Parallel()
+		r := newAccountRepo(t)
+		before, err := os.ReadFile(filepath.Join(r.etc, "ctrl.yml"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		res := r.run(t, map[string]string{"ZROK2_FRONTEND_PORT": ""})
+		if res.status == 0 {
+			t.Fatal("the step passed")
+		}
+		assertContains(t, res.output, "ZROK2_FRONTEND_PORT must name the public frontend port of the instance")
+		if calls := r.calls(t); calls != "" {
+			t.Errorf("it ran:\n%s", inert(calls))
+		}
+		if r.given(t) != nil {
+			t.Error("the scenario ran")
+		}
+		after, _ := os.ReadFile(filepath.Join(r.etc, "ctrl.yml"))
+		if !bytes.Equal(before, after) {
+			t.Error("the configuration changed")
+		}
 		r.leftBehind(t)
 	})
 

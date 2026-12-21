@@ -135,8 +135,9 @@ case "${1:-}" in
         exit 2 ;;
 esac
 
-: "${ZROK2_API_ENDPOINT:?ZROK2_API_ENDPOINT must name the instance's controller}"
-: "${ZROK2_FRONTEND_PORT:?ZROK2_FRONTEND_PORT must name the instance's public frontend port}"
+# no apostrophe in these messages: within a double-quoted expansion one opens a quote, joining the two guards into one
+: "${ZROK2_API_ENDPOINT:?ZROK2_API_ENDPOINT must name the controller of the instance}"
+: "${ZROK2_FRONTEND_PORT:?ZROK2_FRONTEND_PORT must name the public frontend port of the instance}"
 RESULTS="${RESULTS:-${RUNNER_TEMP:-/tmp}/account-scenario.json}"
 
 workdir="$(mktemp -d "${RUNNER_TEMP:-/tmp}/account-scenario.XXXXXX")"

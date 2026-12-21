@@ -20,6 +20,7 @@ on:  # yamllint disable-line rule:truthy
       - '.github/workflows/integration-tests.yml'
       - 'tests/integration-workflow/**'
       - 'tests/account-scenario/**'
+      - 'tests/oidc-scenario/**'
   push:
     branches: [main]
     paths:
@@ -31,6 +32,7 @@ on:  # yamllint disable-line rule:truthy
       - '.goreleaser-linux-amd64.yml'
       - 'tests/integration-workflow/**'
       - 'tests/account-scenario/**'
+      - 'tests/oidc-scenario/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -277,6 +279,20 @@ jobs:
           go test ./sdk/golang/sdk/... -run Integration -count=1 -json > "${RESULTS}" || status=$?
           python3 tests/integration-workflow/check-results.py --format gotest --exit-status "${status}" \
             --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
+
+      # zrok's own OIDC sign-in, a declined sign-in and sign-out, end to end through both frontend implementations, as
+      # a browser goes through them. the script hands the scenario the admin secret and copies of the frontend's
+      # configuration and identity; the scenario runs a local OIDC provider for synthetic identities and, from the
+      # installed candidate, a 'zrok2 access public' and a 'zrok2 access dynamicProxy' of its own on loopback, beside
+      # the instance's frontend, which it leaves alone, as it does the controller. it runs before the account
+      # scenarios, which reconfigure the controller. the synthetic account is retained, as the inventory's scenario
+      # class; its environment and shares are released, and the provider and frontends stopped.
+      - name: Run frontend OIDC scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          RESULTS: ${{ runner.temp }}/oidc-scenario.json
+        run: bash tests/oidc-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 10
 
       # registration, password reset and a bandwidth warning, end to end through the controller's own mail. the
       # script points the kept controller at a local SMTP sink, which it alone is told to trust, opens invitations and

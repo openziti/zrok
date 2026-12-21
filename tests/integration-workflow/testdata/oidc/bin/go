@@ -1,0 +1,21 @@
+#!/usr/bin/env bash
+# stands in for go in the frontend OIDC step's tests. it records in $FAKE_STATE its arguments, the scenario's
+# settings, the admin secret as a digest, the modes of the files the step gave it and copies of them; it adds a line
+# to the scenario's report, and replays the go test -json recording FAKE_GO names.
+set -o errexit -o nounset -o pipefail
+identity="${ZROK2_OIDC_FRONTEND_HOME}/.zrok2/identities/public.json"
+{
+    echo "args=$*"
+    echo "token_sha256=$(printf '%s' "${ZROK2_ADMIN_TOKEN:-}" | sha256sum | cut -d' ' -f1)"
+    env | grep -E '^(ZROK2_OIDC_[A-Z_]+|ZROK2_API_ENDPOINT)=' | sort
+    echo "workdir_mode=$(stat -c %a "$(dirname "${ZROK2_OIDC_FRONTEND_CONFIG}")")"
+    echo "config_mode=$(stat -c %a "${ZROK2_OIDC_FRONTEND_CONFIG}")"
+    echo "identity_mode=$(stat -c %a "${identity}")"
+} > "${FAKE_STATE}/go.env"
+cp "${ZROK2_OIDC_FRONTEND_CONFIG}" "${FAKE_STATE}/frontend.yml"
+cp "${identity}" "${FAKE_STATE}/public.json"
+echo "TestFrontendOIDCScenario/dynamicProxy/sign-out: the same browser's next request was sent to sign in again" \
+    >> "${ZROK2_OIDC_REPORT}"
+mode="${FAKE_GO:-pass}"
+cat "${FAKE_GO_RECORDINGS}/${mode}.jsonl"
+exit "$(cat "${FAKE_GO_RECORDINGS}/${mode}.status")"
