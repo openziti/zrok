@@ -13,7 +13,6 @@ package proxyscenario
 // back fails it. only the client's hop is held to the protocol; the hops behind the frontend are not.
 
 import (
-	"bufio"
 	"context"
 	"crypto/tls"
 	"crypto/x509"
@@ -197,29 +196,15 @@ func (f *forwarding) streaming() (problems, string) {
 	if resp.StatusCode != http.StatusOK {
 		p.add("answered %d, not 200", resp.StatusCode)
 	}
-	// an event ends with a blank line; the first is complete when that line arrives, without waiting for the stream to end
-	var read lockedBuffer
-	first := make(chan string, 1)
-	go func() {
-		r := bufio.NewReader(resp.Body)
-		for {
-			line, err := r.ReadString('\n')
-			_, _ = read.Write([]byte(line))
-			if line == "\n" || err != nil {
-				break
-			}
-		}
-		first <- read.String()
-	}()
-	var after time.Duration
-	select {
-	case event := <-first:
-		after = time.Since(start)
-		if event != firstEvent {
-			p.add("the first event is '%v', not '%v'", escaped(event), escaped(firstEvent))
-		}
-	case <-time.After(time.Until(start.Add(f.wait))):
-		p.add("the first event did not arrive complete within %v while the service held the response open; received '%v'", f.wait, escaped(read.String()))
+	// an event ends with a blank line, which firstEvent includes: exactly its bytes are read, without waiting for the
+	// stream to end, and the request's deadline bounds the read
+	event := make([]byte, len(firstEvent))
+	n, err := io.ReadFull(resp.Body, event)
+	after := time.Since(start)
+	if err != nil {
+		p.add("the first event did not arrive complete within %v while the service held the response open; received '%v': %v", f.wait, escaped(string(event[:n])), err)
+	} else if string(event) != firstEvent {
+		p.add("the first event is '%v', not '%v'", escaped(string(event)), escaped(firstEvent))
 	}
 	f.received(&p, "/events", marker)
 	return p, fmt.Sprintf("%v: the first event arrived complete after %v, while the service still held the response open", how, after.Round(time.Millisecond))
