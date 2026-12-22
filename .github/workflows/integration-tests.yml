@@ -22,6 +22,8 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/account-scenario/**'
       - 'tests/oidc-scenario/**'
       - 'tests/listing-scenario/**'
+      - 'tests/portal-scenario/**'
+      - 'tests/oidcprovider/**'
       - 'tests/browser/**'
   push:
     branches: [main]
@@ -36,6 +38,8 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/account-scenario/**'
       - 'tests/oidc-scenario/**'
       - 'tests/listing-scenario/**'
+      - 'tests/portal-scenario/**'
+      - 'tests/oidcprovider/**'
       - 'tests/browser/**'
 
 concurrency:
@@ -315,6 +319,24 @@ jobs:
           RESULTS: ${{ runner.temp }}/listing-scenario.json
         run: bash tests/listing-scenario/dangerous.linux.bash --disposable-instance
         timeout-minutes: 10
+
+      # a share owner's upgrade of a caddy-security authentication portal from v2.0.12: the script downloads the
+      # v2.0.12 release's zrok2 and verifies it against pinned digests; the scenario shares a portal Caddyfile with it
+      # on a reserved name for a synthetic account, then with the installed candidate on the same name, first unchanged,
+      # which must fail, then after the upgrade steps in etc/caddy/README.md. a headless Chrome with a fresh profile
+      # signs in by password, OpenID Connect and SAML against providers of the scenario's own on loopback, over HTTPS
+      # through a TLS front whose test authority that browser alone trusts, the instance's frontend and the OpenZiti
+      # network. against the upgraded portal it checks each method's sign-in, return to the page asked for, session,
+      # refusal without the permission and sign-out, and that altered content, a plain HTTP redirect and an ignored
+      # permission each fail their check. the account is retained, as the inventory's scenario class; its name is
+      # deleted, its environment and shares released, and the browser, front, providers and share workers stopped.
+      - name: Run authentication portal scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/portal-scenario.json
+        run: bash tests/portal-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 12
 
       # registration, password reset and a bandwidth warning, end to end through the controller's own mail. the
       # script points the kept controller at a local SMTP sink, which it alone is told to trust, opens invitations and

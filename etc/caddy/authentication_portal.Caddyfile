@@ -1,7 +1,8 @@
 # Authentication Portal Example
 #
 # Visitors sign in at /auth before they reach a web service on localhost:3000. Replace 'share.example.com' with the
-# share's host name, and set these environment variables before starting the share:
+# host visitors see in their browser, with its port if their HTTPS port is not 443 (for example
+# 'share.example.com:8443'), and set these environment variables before starting the share:
 #
 #   ZROK_PORTAL_KEY       a long random string; whoever has it can sign in as anyone
 #   ZROK_PORTAL_PASSWORD  the first password of the user 'owner'

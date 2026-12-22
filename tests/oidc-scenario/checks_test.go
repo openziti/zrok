@@ -24,6 +24,7 @@ import (
 	"time"
 
 	"github.com/openziti/zrok/v2/endpoints/publicProxy"
+	"github.com/openziti/zrok/v2/tests/oidcprovider"
 	"github.com/zitadel/oidc/v3/pkg/client/rp"
 	"github.com/zitadel/oidc/v3/pkg/oidc"
 )
@@ -46,10 +47,10 @@ func callbackRecorder(t *testing.T) *httptest.Server {
 }
 
 // relyingParty configures the library as the frontends do, trusting the provider's authority
-func relyingParty(t *testing.T, p *provider, c *oidcClient, secret string) rp.RelyingParty {
+func relyingParty(t *testing.T, p *oidcprovider.Provider, c *oidcprovider.Client, secret string) rp.RelyingParty {
 	t.Helper()
-	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: p.roots}}}
-	r, err := rp.NewRelyingPartyOIDC(t.Context(), p.issuer(), c.id, secret, c.redirectURI, []string{"openid", "email"},
+	client := &http.Client{Timeout: 10 * time.Second, Transport: &http.Transport{TLSClientConfig: &tls.Config{RootCAs: p.Roots()}}}
+	r, err := rp.NewRelyingPartyOIDC(t.Context(), p.Issuer(), c.ID, secret, c.RedirectURI, []string{"openid", "email"},
 		rp.WithHTTPClient(client), rp.WithVerifierOpts(rp.WithIssuedAtOffset(5*time.Second)))
 	if err != nil {
 		t.Fatalf("discovering the provider: %v", err)
@@ -83,15 +84,15 @@ func authorizeThrough(t *testing.T, b *browser, r rp.RelyingParty, state, login,
 }
 
 func TestProviderMeetsTheFrontendsLibrary(t *testing.T) {
-	user := identity{login: "user", subject: "subject-1", email: "user@" + userDomain}
-	p := newProvider(t, user)
+	user := oidcprovider.Identity{Login: "user", Subject: "subject-1", Email: "user@" + userDomain}
+	p := oidcprovider.New(t, user)
 	cb := callbackRecorder(t)
-	c := p.register("frontend", cb.URL+"/callback")
-	r := relyingParty(t, p, c, c.secret)
-	b := newBrowser(p.roots, p.address(), strings.TrimPrefix(cb.URL, "http://"))
+	c := p.Register("frontend", cb.URL+"/callback")
+	r := relyingParty(t, p, c, c.Secret)
+	b := newBrowser(p.Roots(), p.Address(), strings.TrimPrefix(cb.URL, "http://"))
 	ctx := t.Context()
 
-	q := authorizeThrough(t, b, r, "state-1", user.login, "approve")
+	q := authorizeThrough(t, b, r, "state-1", user.Login, "approve")
 	if q.Get("state") != "state-1" || q.Get("code") == "" || q.Get("error") != "" {
 		t.Fatal("an approved sign-in did not return a code and the client's state")
 	}
@@ -99,11 +100,11 @@ func TestProviderMeetsTheFrontendsLibrary(t *testing.T) {
 	if err != nil {
 		t.Fatalf("exchanging the code and verifying the ID token: %v", err)
 	}
-	if tokens.IDTokenClaims.GetSubject() != user.subject || tokens.IDTokenClaims.Email != "" {
+	if tokens.IDTokenClaims.GetSubject() != user.Subject || tokens.IDTokenClaims.Email != "" {
 		t.Error("the ID token does not name the user's subject alone")
 	}
 	info, err := rp.Userinfo[*oidc.UserInfo](ctx, tokens.AccessToken, tokens.TokenType, tokens.IDTokenClaims.GetSubject(), r)
-	if err != nil || info.Email != user.email {
+	if err != nil || info.Email != user.Email {
 		t.Fatalf("UserInfo did not give the user's address: %v", err)
 	}
 	if _, err := rp.CodeExchange[*oidc.IDTokenClaims](ctx, q.Get("code"), r); err == nil {
@@ -112,14 +113,14 @@ func TestProviderMeetsTheFrontendsLibrary(t *testing.T) {
 
 	// a client that does not hold its secret can neither exchange a code nor revoke a token
 	wrong := relyingParty(t, p, c, "not-the-secret")
-	q = authorizeThrough(t, b, r, "state-2", user.login, "approve")
+	q = authorizeThrough(t, b, r, "state-2", user.Login, "approve")
 	if _, err := rp.CodeExchange[*oidc.IDTokenClaims](ctx, q.Get("code"), wrong); err == nil {
 		t.Error("a code was exchanged without the client's secret")
 	}
 	if err := rp.RevokeToken(ctx, wrong, tokens.AccessToken, "access_token"); err == nil {
 		t.Error("a revocation without the client's secret was accepted")
 	}
-	if _, revoked, _ := p.accessToken(tokens.AccessToken); revoked {
+	if _, revoked, _ := p.AccessToken(tokens.AccessToken); revoked {
 		t.Error("a revocation without the client's secret revoked the token")
 	}
 
@@ -127,21 +128,21 @@ func TestProviderMeetsTheFrontendsLibrary(t *testing.T) {
 	if err := rp.RevokeToken(ctx, r, tokens.AccessToken, "access_token"); err != nil {
 		t.Fatalf("revoking the access token: %v", err)
 	}
-	a := p.activityOf(c.id)
-	if len(a.revocations) != 1 || a.revocations[0].token != tokens.AccessToken || !a.revocations[0].known || a.revocations[0].hint != "access_token" {
-		t.Errorf("the provider recorded %d revocations, not the client's one of the access token", len(a.revocations))
+	a := p.ActivityOf(c.ID)
+	if len(a.Revocations) != 1 || a.Revocations[0].Token != tokens.AccessToken || !a.Revocations[0].Known || a.Revocations[0].Hint != "access_token" {
+		t.Errorf("the provider recorded %d revocations, not the client's one of the access token", len(a.Revocations))
 	}
-	if _, err := rp.Userinfo[*oidc.UserInfo](ctx, tokens.AccessToken, tokens.TokenType, user.subject, r); err == nil {
+	if _, err := rp.Userinfo[*oidc.UserInfo](ctx, tokens.AccessToken, tokens.TokenType, user.Subject, r); err == nil {
 		t.Error("a revoked access token answered UserInfo")
 	}
 
 	// a decline returns access_denied and the state, and no code
-	q = authorizeThrough(t, b, r, "state-3", user.login, "decline")
+	q = authorizeThrough(t, b, r, "state-3", user.Login, "decline")
 	if q.Get("error") != "access_denied" || q.Get("state") != "state-3" || q.Has("code") {
 		t.Errorf("a declined sign-in returned error '%v' and a code: %v", q.Get("error"), q.Has("code"))
 	}
-	if a := p.activityOf(c.id); a.signInPages != 3 || a.declined != 1 || a.codes != 2 || len(a.tokens) != 1 {
-		t.Errorf("the provider served %d pages, recorded %d declines, issued %d codes and %d tokens", a.signInPages, a.declined, a.codes, len(a.tokens))
+	if a := p.ActivityOf(c.ID); a.SignInPages != 3 || a.Declined != 1 || a.Codes != 2 || len(a.Tokens) != 1 {
+		t.Errorf("the provider served %d pages, recorded %d declines, issued %d codes and %d tokens", a.SignInPages, a.Declined, a.Codes, len(a.Tokens))
 	}
 
 	// a redirect URI other than the client's is refused at the provider, never redirected to
@@ -153,8 +154,8 @@ func TestProviderMeetsTheFrontendsLibrary(t *testing.T) {
 		t.Errorf("an unregistered redirect URI was not refused: %v", err)
 	}
 
-	for _, s := range []string{c.secret, q.Get("state"), tokens.AccessToken, tokens.IDToken} {
-		if !slices.Contains(p.secrets(), s) {
+	for _, s := range []string{c.Secret, q.Get("state"), tokens.AccessToken, tokens.IDToken} {
+		if !slices.Contains(p.Secrets(), s) {
 			t.Error("the provider does not offer a credential it issued or was shown for redaction")
 		}
 	}
@@ -220,7 +221,7 @@ func TestScenarioFrontendConfigurations(t *testing.T) {
 	for _, kind := range kinds {
 		t.Run(kind, func(t *testing.T) {
 			fe := newFrontendSpec(t, kind, d.HostMatch)
-			fe.client = &oidcClient{id: "zrok-" + strings.ToLower(kind), secret: "synthetic-client-secret", redirectURI: fe.redirectURI()}
+			fe.client = &oidcprovider.Client{ID: "zrok-" + strings.ToLower(kind), Secret: "synthetic-client-secret", RedirectURI: fe.redirectURI()}
 			if !strings.HasPrefix(fe.endpoint, "http://oauth-"+strings.ToLower(kind)+".zrok.127.0.0.1.sslip.io:") || fe.listen == fe.oauthListen {
 				t.Errorf("the frontend's endpoint is '%v' and it listens at '%v' and '%v'", fe.endpoint, fe.listen, fe.oauthListen)
 			}
@@ -246,8 +247,8 @@ func TestScenarioFrontendConfigurations(t *testing.T) {
 				}
 				// the provider's configuration type is the frontend's own; its exported fields are read by reflection
 				pv := reflect.ValueOf(o.Providers[0]).Elem()
-				if pv.FieldByName("Name").String() != fe.provider || pv.FieldByName("ClientId").String() != fe.client.id ||
-					pv.FieldByName("ClientSecret").String() != fe.client.secret || pv.FieldByName("Issuer").String() != issuer ||
+				if pv.FieldByName("Name").String() != fe.provider || pv.FieldByName("ClientId").String() != fe.client.ID ||
+					pv.FieldByName("ClientSecret").String() != fe.client.Secret || pv.FieldByName("Issuer").String() != issuer ||
 					!reflect.DeepEqual(pv.FieldByName("Scopes").Interface(), []string{"openid", "email"}) {
 					t.Error("publicProxy loaded another OIDC provider than the scenario's")
 				}
@@ -282,7 +283,7 @@ func TestScenarioFrontendConfigurations(t *testing.T) {
 					"intermediate_lifetime": "5m",
 					"signing_key":           fe.signingKey,
 					"encryption_key":        fe.encryptionKey,
-					"providers": []any{map[string]any{"type": "oidc", "name": fe.provider, "client_id": fe.client.id,
+					"providers": []any{map[string]any{"type": "oidc", "name": fe.provider, "client_id": fe.client.ID,
 						"client_secret": "synthetic-client-secret", "scopes": []any{"openid", "email"}, "issuer": issuer}},
 				},
 			}

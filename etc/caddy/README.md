@@ -54,10 +54,11 @@ Do not use the load balancer form without a load balancer: visitors could then c
   request_header Cookie "(^|; ?)access_token=[^;]*" "$1"
   ```
 
-- **Landing page:** a visitor lands on the portal's page after signing in, unless the portal has a `trust login redirect uri` rule for the share, as in the sample.
+- **Landing page:** a visitor lands on the portal's page after signing in, unless the portal has a `trust login redirect uri` rule for the share, as in the sample. In the sample's `trust login redirect uri` rule, use the host visitors see in their browser. If they use an HTTPS port other than 443, include it, for example `share.example.com:8443`. Leave out the scheme and path.
 
 If visitors sign in through a `saml identity provider`, check these at the same time:
 
+- **Sign-in link:** the share's SAML sign-in link now sends an authentication request to the identity provider. If the provider's application allows only identity-provider-initiated sign-in, enable service-provider-initiated sign-in as well.
 - **Application tiles:** sign-in has to start at the share. A response that the share did not ask for is refused, so a tile in the provider's dashboard fails until its start or sign-on URL is `https://<share>/auth/saml/<realm>`. Visitors must accept cookies from the share and finish within five minutes.
 - **`acs_url`:** it has to be exactly the `https://` address that visitors use.
 - **Signing certificate:** only the certificate in `idp_sign_cert_location` is trusted, even if the provider's metadata lists others. When the provider changes its certificate, replace that file and restart the share.

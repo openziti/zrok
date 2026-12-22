@@ -42,6 +42,7 @@ import (
 	"github.com/openziti/zrok/v2/rest_client_zrok"
 	"github.com/openziti/zrok/v2/rest_client_zrok/admin"
 	"github.com/openziti/zrok/v2/sdk/golang/sdk"
+	"github.com/openziti/zrok/v2/tests/oidcprovider"
 )
 
 const (
@@ -110,10 +111,10 @@ type scenario struct {
 	red      *redactor
 	zrok     *rest_client_zrok.Zrok
 	deployed *deployedFrontend
-	provider *provider
+	provider *oidcprovider.Provider
 	caFile   string
 	root     env_core.Root
-	users    map[string]identity
+	users    map[string]oidcprovider.Identity
 }
 
 // fail reports a failure, redacted, and ends the test
@@ -142,7 +143,7 @@ func (sc *scenario) logf(t *testing.T, format string, args ...any) {
 
 func TestFrontendOIDCScenario(t *testing.T) {
 	s := loadSettings(t)
-	sc := &scenario{settings: s, red: &redactor{}, users: map[string]identity{}}
+	sc := &scenario{settings: s, red: &redactor{}, users: map[string]oidcprovider.Identity{}}
 	sc.red.add(s.adminToken)
 	api, err := url.Parse(s.apiEndpoint)
 	if err != nil || api.Host == "" {
@@ -161,21 +162,21 @@ func TestFrontendOIDCScenario(t *testing.T) {
 		sc.fail(t, "the frontends' home holds no identity '%v'", sc.deployed.Identity)
 	}
 
-	var users []identity
+	var users []oidcprovider.Identity
 	for _, kind := range kinds {
 		name := strings.ToLower(kind)
-		u := identity{login: name + "-user", subject: randomHex(8), email: name + "-user@" + userDomain}
+		u := oidcprovider.Identity{Login: name + "-user", Subject: randomHex(8), Email: name + "-user@" + userDomain}
 		sc.users[kind] = u
 		users = append(users, u)
 	}
-	sc.provider = newProvider(t, users...)
-	sc.red.from(sc.provider.secrets)
+	sc.provider = oidcprovider.New(t, users...)
+	sc.red.from(sc.provider.Secrets)
 	sc.caFile = filepath.Join(t.TempDir(), "provider-authority.pem")
-	if err := os.WriteFile(sc.caFile, sc.provider.caPEM, 0o600); err != nil {
+	if err := os.WriteFile(sc.caFile, sc.provider.CAPEM(), 0o600); err != nil {
 		t.Fatal(err)
 	}
 	sc.logf(t, "the frontends run '%v', which reports '%v'; the provider is at '%v'", s.binary,
-		binaryVersion(s.binary, s.frontendHome, sc.caFile), sc.provider.issuer())
+		binaryVersion(s.binary, s.frontendHome, sc.caFile), sc.provider.Issuer())
 	sc.root = sc.enable(t)
 
 	// each frontend runs whether or not the other passed, and each scenario must have run and passed
@@ -244,12 +245,12 @@ func (sc *scenario) enable(t *testing.T) env_core.Root {
 // frontend runs one frontend implementation and its three scenarios, recording in passed which passed
 func (sc *scenario) frontend(t *testing.T, kind string, passed map[string]bool) {
 	fe := newFrontendSpec(t, kind, sc.deployed.HostMatch)
-	fe.client = sc.provider.register("zrok-"+strings.ToLower(kind), fe.redirectURI())
+	fe.client = sc.provider.Register("zrok-"+strings.ToLower(kind), fe.redirectURI())
 	sc.red.add(fe.signingKey, fe.encryptionKey)
 
 	dir := t.TempDir()
 	cfgPath := filepath.Join(dir, kind+".yml")
-	cfg := fe.configuration(sc.deployed, identityPath(sc.frontendHome, sc.deployed.Identity), sc.provider.issuer())
+	cfg := fe.configuration(sc.deployed, identityPath(sc.frontendHome, sc.deployed.Identity), sc.provider.Issuer())
 	if err := writeConfiguration(cfgPath, cfg); err != nil {
 		t.Fatal(err)
 	}
@@ -396,7 +397,7 @@ func (sc *scenario) awaitRoute(t *testing.T, fe *frontendSpec, proc *frontendPro
 // browser returns a new browser that reaches the share, the frontend's sign-in and the provider; its cookies are
 // redacted from everything the scenario prints
 func (sc *scenario) browser(fe *frontendSpec, s *share) *browser {
-	b := newBrowser(sc.provider.roots, s.address, fe.endpointAddress(), sc.provider.address())
+	b := newBrowser(sc.provider.Roots(), s.address, fe.endpointAddress(), sc.provider.Address())
 	sc.red.from(func() []string { return b.cookieValues(s.url, fe.endpoint+"/") })
 	return b
 }
@@ -410,11 +411,11 @@ type session struct {
 func (sc *scenario) signIn(t *testing.T, fe *frontendSpec, s *share) *session {
 	user := sc.users[fe.kind]
 	b := sc.browser(fe, s)
-	before := sc.provider.activityOf(fe.client.id)
+	before := sc.provider.ActivityOf(fe.client.ID)
 	seen := len(s.backend.seen())
 
 	p := sc.requireSignInPage(t, fe, s, b)
-	p, err := b.submit(p, map[string]string{"login": user.login, "decision": "approve"})
+	p, err := b.submit(p, map[string]string{"login": user.Login, "decision": "approve"})
 	if err != nil {
 		sc.fail(t, "signing in: %v", err)
 	}
@@ -425,13 +426,13 @@ func (sc *scenario) signIn(t *testing.T, fe *frontendSpec, s *share) *session {
 	if p.status != http.StatusOK || !bytes.Equal(p.body, s.backend.payload) {
 		sc.fail(t, "after sign-in '%v' answered HTTP %d with %d bytes, not the %d-byte payload", s.url, p.status, len(p.body), payloadBytes)
 	}
-	after := sc.provider.activityOf(fe.client.id)
-	if after.signInPages != before.signInPages+1 || after.codes != before.codes+1 || len(after.tokens) != len(before.tokens)+1 {
+	after := sc.provider.ActivityOf(fe.client.ID)
+	if after.SignInPages != before.SignInPages+1 || after.Codes != before.Codes+1 || len(after.Tokens) != len(before.Tokens)+1 {
 		sc.fail(t, "the provider served %d sign-in pages, issued %d codes and %d access tokens for the sign-in, not one of each",
-			after.signInPages-before.signInPages, after.codes-before.codes, len(after.tokens)-len(before.tokens))
+			after.SignInPages-before.SignInPages, after.Codes-before.Codes, len(after.Tokens)-len(before.Tokens))
 	}
-	accessToken := after.tokens[len(after.tokens)-1]
-	if userinfo, revoked, _ := sc.provider.accessToken(accessToken); userinfo < 1 || revoked {
+	accessToken := after.Tokens[len(after.Tokens)-1]
+	if userinfo, revoked, _ := sc.provider.AccessToken(accessToken); userinfo < 1 || revoked {
 		sc.fail(t, "the frontend asked UserInfo %d times with the sign-in's access token (revoked: %v)", userinfo, revoked)
 	}
 	if !b.hasCookie(s.url, fe.cookie) {
@@ -440,7 +441,7 @@ func (sc *scenario) signIn(t *testing.T, fe *frontendSpec, s *share) *session {
 	got := s.backend.seen()[seen:]
 	sc.requireIdentified(t, fe, user, got, 1)
 	sc.logf(t, "signed in as '%v' through '%v' and the provider; '%v' delivered its %d-byte payload exactly, with '%v' and '%v' in zrok-auth-provider and zrok-auth-email",
-		user.email, fe.endpoint+fe.loginPath(), s.url, payloadBytes, got[0].provider, got[0].email)
+		user.Email, fe.endpoint+fe.loginPath(), s.url, payloadBytes, got[0].provider, got[0].email)
 
 	// the session serves a second request, without another sign-in
 	p, err = b.visit(s.url)
@@ -451,7 +452,7 @@ func (sc *scenario) signIn(t *testing.T, fe *frontendSpec, s *share) *session {
 		sc.fail(t, "requested again, '%v' answered HTTP %d with %d bytes after the redirects '%v', not the payload directly",
 			s.url, p.status, len(p.body), hops(p))
 	}
-	if now := sc.provider.activityOf(fe.client.id); now.signInPages != after.signInPages {
+	if now := sc.provider.ActivityOf(fe.client.ID); now.SignInPages != after.SignInPages {
 		sc.fail(t, "the second request went to sign in again")
 	}
 	sc.requireIdentified(t, fe, user, s.backend.seen()[seen:], 2)
@@ -462,11 +463,11 @@ func (sc *scenario) signIn(t *testing.T, fe *frontendSpec, s *share) *session {
 func (sc *scenario) rejected(t *testing.T, fe *frontendSpec, s *share) {
 	user := sc.users[fe.kind]
 	b := sc.browser(fe, s)
-	before := sc.provider.activityOf(fe.client.id)
+	before := sc.provider.ActivityOf(fe.client.ID)
 	seen := len(s.backend.seen())
 
 	p := sc.requireSignInPage(t, fe, s, b)
-	p, err := b.submit(p, map[string]string{"login": user.login, "decision": "decline"})
+	p, err := b.submit(p, map[string]string{"login": user.Login, "decision": "decline"})
 	if err != nil {
 		sc.fail(t, "declining the sign-in: %v", err)
 	}
@@ -477,10 +478,10 @@ func (sc *scenario) rejected(t *testing.T, fe *frontendSpec, s *share) {
 	if p.status < 400 || bytes.Contains(p.body, s.backend.payload) {
 		sc.fail(t, "the callback answered the decline with HTTP %d and %d bytes", p.status, len(p.body))
 	}
-	after := sc.provider.activityOf(fe.client.id)
-	if after.declined != before.declined+1 || after.codes != before.codes || len(after.tokens) != len(before.tokens) {
+	after := sc.provider.ActivityOf(fe.client.ID)
+	if after.Declined != before.Declined+1 || after.Codes != before.Codes || len(after.Tokens) != len(before.Tokens) {
 		sc.fail(t, "for the decline the provider recorded %d declines, %d codes and %d access tokens, not one decline alone",
-			after.declined-before.declined, after.codes-before.codes, len(after.tokens)-len(before.tokens))
+			after.Declined-before.Declined, after.Codes-before.Codes, len(after.Tokens)-len(before.Tokens))
 	}
 	if b.hasCookie(s.url, fe.cookie) {
 		sc.fail(t, "after the decline the browser holds a '%v' cookie for '%v'", fe.cookie, s.url)
@@ -503,7 +504,7 @@ func (sc *scenario) signOut(t *testing.T, fe *frontendSpec, s *share, signedIn *
 		t.Fatal("the sign-in did not complete, so there is no session to sign out")
 	}
 	b := signedIn.browser
-	before := sc.provider.activityOf(fe.client.id)
+	before := sc.provider.ActivityOf(fe.client.ID)
 	seen := len(s.backend.seen())
 
 	logout := fe.endpoint + fe.logoutPath()
@@ -514,22 +515,22 @@ func (sc *scenario) signOut(t *testing.T, fe *frontendSpec, s *share, signedIn *
 	if want := fe.endpoint + fe.loginPath(); p.status != http.StatusFound || p.location != want {
 		sc.fail(t, "'%v' answered HTTP %d to '%v', not a redirect to '%v'", logout, p.status, describeString(p.location), want)
 	}
-	after := sc.provider.activityOf(fe.client.id)
-	if len(after.revocations) != len(before.revocations)+1 {
-		sc.fail(t, "the provider received %d revocations from '%v' for the sign-out, not 1", len(after.revocations)-len(before.revocations), fe.client.id)
+	after := sc.provider.ActivityOf(fe.client.ID)
+	if len(after.Revocations) != len(before.Revocations)+1 {
+		sc.fail(t, "the provider received %d revocations from '%v' for the sign-out, not 1", len(after.Revocations)-len(before.Revocations), fe.client.ID)
 	}
-	r := after.revocations[len(after.revocations)-1]
-	if r.token != signedIn.accessToken || !r.known || r.hint != "access_token" {
-		sc.fail(t, "the sign-out revoked another token (one the provider issued to the client: %v; hint '%v'), not the session's access token", r.known, r.hint)
+	r := after.Revocations[len(after.Revocations)-1]
+	if r.Token != signedIn.accessToken || !r.Known || r.Hint != "access_token" {
+		sc.fail(t, "the sign-out revoked another token (one the provider issued to the client: %v; hint '%v'), not the session's access token", r.Known, r.Hint)
 	}
-	if _, revoked, _ := sc.provider.accessToken(signedIn.accessToken); !revoked {
+	if _, revoked, _ := sc.provider.AccessToken(signedIn.accessToken); !revoked {
 		sc.fail(t, "the session's access token is not revoked")
 	}
 	if b.hasCookie(s.url, fe.cookie) || b.hasCookie(logout, fe.cookie) {
 		sc.fail(t, "after sign-out the browser still holds a '%v' cookie", fe.cookie)
 	}
 	sc.logf(t, "'%v' signed out: the provider received a revocation of the session's access token, authenticated as '%v' with the hint '%v', and the session cookie was cleared",
-		logout, r.client, r.hint)
+		logout, r.Client, r.Hint)
 
 	// the same browser has to sign in again
 	sc.requireSignInPage(t, fe, s, b)
@@ -548,14 +549,14 @@ func (sc *scenario) requireSignInPage(t *testing.T, fe *frontendSpec, s *share, 
 	if err != nil {
 		sc.fail(t, "requesting '%v': %v", s.url, err)
 	}
-	if len(p.hops) != 2 || !at(p.hops[0], fe.endpointAddress(), fe.loginPath()) || !at(p.hops[1], sc.provider.address(), "/authorize") {
+	if len(p.hops) != 2 || !at(p.hops[0], fe.endpointAddress(), fe.loginPath()) || !at(p.hops[1], sc.provider.Address(), "/authorize") {
 		sc.fail(t, "'%v' sent the browser '%v', not through '%v' to the provider's sign-in", s.url, hops(p), fe.endpoint+fe.loginPath())
 	}
 	q := p.hops[0].Query()
 	if target, interval := q.Get("targetHost"), q.Get("refreshInterval"); target != s.address+sharePath || interval != oauthRefreshInterval.String() {
 		sc.fail(t, "the frontend's sign-in was asked for '%v' every '%v', not '%v' every '%v'", target, interval, s.address+sharePath, oauthRefreshInterval)
 	}
-	if !at(p.url, sc.provider.address(), "/authorize") || p.status != http.StatusOK || p.contentType != "text/html" {
+	if !at(p.url, sc.provider.Address(), "/authorize") || p.status != http.StatusOK || p.contentType != "text/html" {
 		sc.fail(t, "the provider answered HTTP %d '%v' at '%v', not with its sign-in page", p.status, p.contentType, describe(p.url))
 	}
 	if n := len(s.backend.seen()) - seen; n != 0 {
@@ -565,15 +566,15 @@ func (sc *scenario) requireSignInPage(t *testing.T, fe *frontendSpec, s *share, 
 }
 
 // requireIdentified requires the backend's requests to be n, each with the frontend's provider and the user's address
-func (sc *scenario) requireIdentified(t *testing.T, fe *frontendSpec, user identity, got []backendRequest, n int) {
+func (sc *scenario) requireIdentified(t *testing.T, fe *frontendSpec, user oidcprovider.Identity, got []backendRequest, n int) {
 	t.Helper()
 	if len(got) != n {
 		sc.fail(t, "the backend received %d requests, not %d", len(got), n)
 	}
 	for i, r := range got {
-		if r.provider != fe.provider || r.email != user.email {
+		if r.provider != fe.provider || r.email != user.Email {
 			sc.fail(t, "the backend's request %d had zrok-auth-provider '%v' and zrok-auth-email '%v', not '%v' and '%v'",
-				i+1, r.provider, r.email, fe.provider, user.email)
+				i+1, r.provider, r.email, fe.provider, user.Email)
 		}
 	}
 }

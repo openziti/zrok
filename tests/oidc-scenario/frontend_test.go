@@ -15,6 +15,8 @@ package oidcscenario
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"net"
@@ -29,6 +31,7 @@ import (
 	"time"
 
 	"github.com/michaelquigley/df/dd"
+	"github.com/openziti/zrok/v2/tests/oidcprovider"
 )
 
 const (
@@ -111,7 +114,7 @@ type frontendSpec struct {
 	endpoint      string // the OAuth endpoint's URL, as a browser reaches it
 	signingKey    string
 	encryptionKey string
-	client        *oidcClient
+	client        *oidcprovider.Client
 }
 
 // newFrontendSpec names a frontend of the kind under the zone, with ports of its own
@@ -210,8 +213,8 @@ func (fe *frontendSpec) oauth(issuer string) oauthConfiguration {
 		Providers: []oidcProviderConfiguration{{
 			Type:         "oidc",
 			Name:         fe.provider,
-			ClientId:     fe.client.id,
-			ClientSecret: fe.client.secret,
+			ClientId:     fe.client.ID,
+			ClientSecret: fe.client.Secret,
 			Scopes:       []string{"openid", "email"},
 			Issuer:       issuer,
 		}},
@@ -383,4 +386,12 @@ func binaryVersion(binary, home, caFile string) string {
 // identityPath is where the frontend's Ziti identity is in its home
 func identityPath(home, identity string) string {
 	return filepath.Join(home, ".zrok2", "identities", identity+".json")
+}
+
+// randomHex returns n random bytes, hex-encoded. crypto/rand.Read does not return an error; it ends the program if
+// it cannot read.
+func randomHex(n int) string {
+	b := make([]byte, n)
+	_, _ = rand.Read(b)
+	return hex.EncodeToString(b)
 }

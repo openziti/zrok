@@ -12,6 +12,7 @@ import (
 	"net/url"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -22,6 +23,10 @@ import (
 // a client that asks, by SNI, for a host the front does not serve is given the certificate of a host it does serve,
 // which does not name the one asked for; a browser verifying certificates refuses it. a request whose Host the front
 // does not serve is answered 421 and never forwarded.
+//
+// by default the front sets 'X-Forwarded-For', 'X-Forwarded-Host' and 'X-Forwarded-Proto', as a TLS-terminating
+// load balancer does. SetForwarding(false) makes it forward requests without them, as a frontend that terminates TLS
+// itself does; SetTamper replaces the tamper. both apply from the next request on.
 type Front struct {
 	// Address is the front's host:port on loopback
 	Address string
@@ -33,6 +38,8 @@ type Front struct {
 	mu       sync.Mutex
 	counts   map[string]int
 	done     chan struct{}
+	unmarked atomic.Bool // forwarding headers are not set
+	tamper   atomic.Pointer[Tamper]
 }
 
 // Tamper changes a response before the front passes it on; resp.Request is the request that produced it
@@ -46,6 +53,9 @@ func NewFront(authority *Authority, upstream string, tamper Tamper, hosts ...str
 		return nil, errors.New("a front needs at least one host")
 	}
 	f := &Front{hosts: hosts, served: map[string]bool{}, counts: map[string]int{}, done: make(chan struct{})}
+	if tamper != nil {
+		f.tamper.Store(&tamper)
+	}
 	for _, h := range hosts {
 		f.served[strings.ToLower(h)] = true
 	}
@@ -54,17 +64,23 @@ func NewFront(authority *Authority, upstream string, tamper Tamper, hosts ...str
 		Rewrite: func(r *httputil.ProxyRequest) {
 			r.SetURL(target)
 			r.Out.Host = r.In.Host
-			r.SetXForwarded()
-			if tamper != nil {
+			if !f.unmarked.Load() {
+				r.SetXForwarded()
+			}
+			if f.tamper.Load() != nil {
 				r.Out.Header.Del("Accept-Encoding")
 			}
 		},
 		// the upstream is reached directly, never through a proxy the environment names, and with a tamper it is not
-		// asked for compression on the front's own account either
+		// asked for compression on the front's own account either. a tamper set later sees content the transport has
+		// decompressed, if the upstream compressed it.
 		Transport: &http.Transport{Proxy: nil, DisableCompression: tamper != nil, MaxIdleConnsPerHost: 8},
-	}
-	if tamper != nil {
-		proxy.ModifyResponse = func(resp *http.Response) error { return tamper(resp) }
+		ModifyResponse: func(resp *http.Response) error {
+			if tp := f.tamper.Load(); tp != nil {
+				return (*tp)(resp)
+			}
+			return nil
+		},
 	}
 	handler := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		host := hostOnly(r.Host)
@@ -100,6 +116,18 @@ func NewFront(authority *Authority, upstream string, tamper Tamper, hosts ...str
 		_ = f.server.Serve(l)
 	}()
 	return f, nil
+}
+
+// SetForwarding sets whether the front adds forwarding headers to the requests it forwards
+func (f *Front) SetForwarding(on bool) { f.unmarked.Store(!on) }
+
+// SetTamper sets the tamper that sees every response from now on; nil removes it
+func (f *Front) SetTamper(tamper Tamper) {
+	if tamper == nil {
+		f.tamper.Store(nil)
+		return
+	}
+	f.tamper.Store(&tamper)
 }
 
 // Port returns the port the front listens on
