@@ -23,6 +23,8 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/oidc-scenario/**'
       - 'tests/listing-scenario/**'
       - 'tests/portal-scenario/**'
+      - 'tests/proxy-scenario/**'
+      - 'internal/proxytest/**'
       - 'tests/oidcprovider/**'
       - 'tests/browser/**'
   push:
@@ -39,6 +41,8 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/oidc-scenario/**'
       - 'tests/listing-scenario/**'
       - 'tests/portal-scenario/**'
+      - 'tests/proxy-scenario/**'
+      - 'internal/proxytest/**'
       - 'tests/oidcprovider/**'
       - 'tests/browser/**'
 
@@ -336,6 +340,24 @@ jobs:
           ZROK2_FRONTEND_PORT: '8080'
           RESULTS: ${{ runner.temp }}/portal-scenario.json
         run: bash tests/portal-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 12
+
+      # public Caddyfile shares of a synthetic HTTP service on loopback, from the installed candidate for a synthetic
+      # account. the scenario forwards an ordinary response, trailers and an event stream over HTTP/1.1 and over
+      # HTTP/2 through a TLS dynamicProxy of its own on loopback, whose test authority its client alone trusts, and
+      # requires the protocol each asked for, so a silent fall back fails. it exports traces and Caddy's request
+      # metrics over verified TLS to a collector on loopback, and releases shares with a final trace still queued:
+      # through 'share public --force-local', and through a candidate agent of its own, once with the collector
+      # healthy and once refusing every export for longer than the agent allows a worker to stop, where the final
+      # batch may be lost but the worker must exit and the controller release the share. it runs before the account
+      # scenarios, which restart the controller. the account is retained, as the inventory's scenario class; its
+      # environment and shares are released, and the frontend, agent and share workers stopped.
+      - name: Run proxy and telemetry scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/proxy-scenario.json
+        run: bash tests/proxy-scenario/dangerous.linux.bash --disposable-instance
         timeout-minutes: 12
 
       # registration, password reset and a bandwidth warning, end to end through the controller's own mail. the
