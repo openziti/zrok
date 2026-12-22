@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="16" failures="0" errors="0" time="0.521499813">
+    <testsuite name="test/integration/access-lifecycle.test.ts" timestamp="2026-12-22T06:16:25.660Z" hostname="runner" tests="3" failures="0" errors="0" skipped="0" time="0.124050913">
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should create access to the share" time="0.016687188">
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should appear in listAccesses" time="0.010462028">
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should delete the access" time="0.009460461">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/enable-disable.test.ts" timestamp="2026-12-22T06:16:25.662Z" hostname="runner" tests="3" failures="0" errors="0" skipped="0" time="0.078747301">
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should have a valid environment after enable" time="0.002036102">
+        </testcase>
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should report enabled status" time="0.00050992">
+        </testcase>
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should be idempotent on second enable" time="0.000298666">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/listing.test.ts" timestamp="2026-12-22T06:16:25.665Z" hostname="runner" tests="2" failures="0" errors="0" skipped="0" time="0.093281167">
+        <testcase classname="test/integration/listing.test.ts" name="listing integration &gt; should return empty shares list for fresh environment" time="0.009000234">
+        </testcase>
+        <testcase classname="test/integration/listing.test.ts" name="listing integration &gt; should return empty accesses list for fresh environment" time="0.006490842">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/name-lifecycle.test.ts" timestamp="2026-12-22T06:16:25.666Z" hostname="runner" tests="4" failures="0" errors="0" skipped="0" time="0.112068648">
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should list namespaces including public" time="0.007747127">
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should create a name in the public namespace" time="0.007045514">
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should list names and find the created name" time="0.005317617">
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should delete the name" time="0.014216547">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/share-lifecycle.test.ts" timestamp="2026-12-22T06:16:25.668Z" hostname="runner" tests="4" failures="0" errors="0" skipped="0" time="0.113351784">
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should create a private tcpTunnel share" time="0.010432379">
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should appear in listShares" time="0.008631867">
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should return detail for the share" time="0.007600812">
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should delete the share" time="0.019271854">
+        </testcase>
+    </testsuite>
+</testsuites>

@@ -1,0 +1,75 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="17" failures="5" errors="0" time="0.55280168">
+    <testsuite name="test/integration/access-lifecycle.test.ts" timestamp="2026-12-22T06:16:30.960Z" hostname="runner" tests="4" failures="1" errors="0" skipped="3" time="0.095903014">
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should create access to the share" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should appear in listAccesses" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should delete the access" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration" time="0.094120049">
+            <failure message="unable to create share: ResponseError: Response returned an error code" type="Error">
+Error: unable to create share: ResponseError: Response returned an error code
+ ❯ src/zrok/share.ts:54:19
+ ❯ createShare src/zrok/share.ts:52:17
+ ❯ test/integration/access-lifecycle.test.ts:28:15
+            </failure>
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/enable-disable.test.ts" timestamp="2026-12-22T06:16:30.963Z" hostname="runner" tests="3" failures="0" errors="0" skipped="0" time="0.090522942">
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should have a valid environment after enable" time="0.008870631">
+        </testcase>
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should report enabled status" time="0.000534327">
+        </testcase>
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should be idempotent on second enable" time="0.006412012">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/listing.test.ts" timestamp="2026-12-22T06:16:30.964Z" hostname="runner" tests="2" failures="0" errors="0" skipped="0" time="0.11761183">
+        <testcase classname="test/integration/listing.test.ts" name="listing integration &gt; should return empty shares list for fresh environment" time="0.014113724">
+        </testcase>
+        <testcase classname="test/integration/listing.test.ts" name="listing integration &gt; should return empty accesses list for fresh environment" time="0.01637473">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/name-lifecycle.test.ts" timestamp="2026-12-22T06:16:30.965Z" hostname="runner" tests="4" failures="0" errors="0" skipped="0" time="0.132608464">
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should list namespaces including public" time="0.01589335">
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should create a name in the public namespace" time="0.011683478">
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should list names and find the created name" time="0.01499726">
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should delete the name" time="0.014417232">
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/share-lifecycle.test.ts" timestamp="2026-12-22T06:16:30.966Z" hostname="runner" tests="4" failures="4" errors="0" skipped="0" time="0.11615543">
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should create a private tcpTunnel share" time="0.015631115">
+            <failure message="unable to create share: ResponseError: Response returned an error code" type="Error">
+Error: unable to create share: ResponseError: Response returned an error code
+ ❯ src/zrok/share.ts:54:19
+ ❯ createShare src/zrok/share.ts:52:17
+ ❯ test/integration/share-lifecycle.test.ts:34:15
+            </failure>
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should appear in listShares" time="0.014620412">
+            <failure message="expected undefined to be defined" type="AssertionError">
+AssertionError: expected undefined to be defined
+ ❯ test/integration/share-lifecycle.test.ts:41:23
+            </failure>
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should return detail for the share" time="0.000875388">
+            <failure message="Cannot read properties of undefined (reading &apos;shareToken&apos;)" type="TypeError">
+TypeError: Cannot read properties of undefined (reading &apos;shareToken&apos;)
+ ❯ test/integration/share-lifecycle.test.ts:45:53
+            </failure>
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should delete the share" time="0.000800354">
+            <failure message="Cannot read properties of undefined (reading &apos;shareToken&apos;)" type="TypeError">
+TypeError: Cannot read properties of undefined (reading &apos;shareToken&apos;)
+ ❯ deleteShare src/zrok/share.ts:66:25
+ ❯ test/integration/share-lifecycle.test.ts:51:15
+            </failure>
+        </testcase>
+    </testsuite>
+</testsuites>

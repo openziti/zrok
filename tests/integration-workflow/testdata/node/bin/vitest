@@ -1,0 +1,34 @@
+#!/usr/bin/env bash
+# stands in for the Node SDK's vitest in the workflow regression tests. like the real integration suites, it skips
+# every test when the endpoint or admin token is missing; otherwise FAKE_VITEST selects the outcome. it records what it
+# was given in $FAKE_STATE, with the token as a digest, and writes the JUnit report the real vitest wrote for that
+# outcome, recorded in $FAKE_VITEST_RECORDINGS (testdata/vitest), with the exit status it gave.
+set -o errexit -o nounset -o pipefail
+report=""
+for arg in "$@"; do
+    case "${arg}" in --outputFile.junit=*) report="${arg#--outputFile.junit=}" ;; esac
+done
+{
+    echo "token_sha256=$(printf '%s' "${ZROK2_ADMIN_TOKEN:-}" | sha256sum | cut -d' ' -f1)"
+    echo "ziti_pwd=${ZITI_PWD:+set}"
+    echo "endpoint=${ZROK2_API_ENDPOINT:-}"
+    echo "args=$*"
+    echo "cwd=${PWD}"
+} > "${FAKE_STATE}/vitest.env"
+
+mode="${FAKE_VITEST:-pass}"
+if [[ -z "${ZROK2_API_ENDPOINT:-}" || -z "${ZROK2_ADMIN_TOKEN:-}" ]]; then
+    mode=skip-all
+fi
+status=0
+case "${mode}" in
+    pass|skip-all|skip-one) recording="${mode}" ;;
+    fail)        recording=fail; status=1 ;;
+    fail-secret) recording=fail; status=1; echo " FAIL  test/integration/share-lifecycle.test.ts: admin token ${ZROK2_ADMIN_TOKEN}" ;;
+    bad-exit)    recording=pass; status=1 ;;
+    none)        echo "No test files found, exiting with code 1"; exit 1 ;;
+    no-report)   exit 0 ;;
+    *)           echo "fake vitest: unknown mode '${mode}'" >&2; exit 64 ;;
+esac
+[[ -z "${report}" ]] || cp "${FAKE_VITEST_RECORDINGS}/${recording}.xml" "${report}"
+exit "${status}"

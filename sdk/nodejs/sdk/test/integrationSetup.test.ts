@@ -5,7 +5,7 @@
 import {describe, it, expect, beforeAll, afterAll, beforeEach, afterEach, vi} from "vitest";
 import {isolatedHome} from "./isolatedHome";
 import {isolatedRootDir, resetIsolatedRoot} from "./fixtures";
-import {cleanupRoot, createEnabledRoot} from "./integration/setup";
+import {cleanupRoot, createEnabledRoot, createTestAccount} from "./integration/setup";
 import {loadRoot} from "../src/zrok/environment";
 import * as fs from "node:fs";
 import * as http from "node:http";
@@ -36,6 +36,8 @@ describe("integration fixture", {concurrent: false}, () => {
                 requests.push({url: req.url!, token: Array.isArray(token) ? token[0] : token, body: raw ? JSON.parse(raw) : undefined});
                 if (req.url === "/api/v2/clientVersionCheck" || req.url === "/api/v2/disable") {
                     res.writeHead(200).end();
+                } else if (req.url === "/api/v2/account") {
+                    res.writeHead(201, {"Content-Type": "application/json"}).end(JSON.stringify({accountToken: "account-" + requests.length}));
                 } else if (req.url === "/api/v2/enable" && !failEnable) {
                     res.writeHead(201, {"Content-Type": "application/json"}).end(JSON.stringify({identity: "zid-fake", cfg: identityCfg}));
                 } else {
@@ -127,6 +129,21 @@ describe("integration fixture", {concurrent: false}, () => {
 
         await cleanupRoot(root);
         expect(fs.existsSync(isolatedRootDir())).toBe(false);
+    });
+
+    // the integration workflow's controller inventory fails on an account of no known kind; it counts
+    // 'scenario-%@zrok.internal' as a retained test account. suites in parallel workers must not share an email.
+    it("should create scenario accounts with distinct emails", async () => {
+        let tokens = await Promise.all([createTestAccount(endpoint, "admin-token"), createTestAccount(endpoint, "admin-token")]);
+
+        let created = requests.filter((r) => r.url === "/api/v2/account");
+        expect(created).toHaveLength(2);
+        expect(tokens.sort()).toEqual(["account-1", "account-2"]);
+        for (let r of created) {
+            expect(r.token).toBe("admin-token");
+            expect(r.body.email).toMatch(/^scenario-node-sdk-[0-9a-f]{16}@zrok\.internal$/);
+        }
+        expect(created[0].body.email).not.toBe(created[1].body.email);
     });
 
     it("should release its claim when enable fails", async () => {

@@ -342,6 +342,9 @@ func TestInventoryQuery(t *testing.T) {
 	account("example-4243-1797716371@zrok.internal")
 	account("integ-TestIntegrationShareLifecycle-0a1b2c3d@zrok.internal")
 	account("test@example.com")
+	// the Node SDK's integration suites and its packed consumer (tests/node-sdk-scenario) follow the scenario convention
+	account("scenario-node-sdk-0a1b2c3d4e5f6a7b@zrok.internal")
+	account("scenario-node-sdk-consumer-0a1b2c3d4e5f6a7b@zrok.internal")
 
 	// what the tests created and released: an environment with a share, an access and the share's allocated name, the
 	// python test's reserved name, and an account deleted since
@@ -363,7 +366,7 @@ func TestInventoryQuery(t *testing.T) {
 	check(trx.Commit())
 
 	released := map[string]int{"account|canary": 1, "account|python-integration": 1, "account|python-example": 2,
-		"account|go-integration": 1, "account|linux-test": 1, "environment|temporary": 0, "share|temporary": 0,
+		"account|go-integration": 1, "account|linux-test": 1, "account|scenario": 2, "environment|temporary": 0, "share|temporary": 0,
 		"access|temporary": 0, "frontend|bootstrap": 1, "namespace|bootstrap": 1, "name|canary-reserved": 1}
 	t.Run("released", func(t *testing.T) { wantInventory(t, inventoryOf(t, str), released) })
 
@@ -379,6 +382,8 @@ func TestInventoryQuery(t *testing.T) {
 	env = environment(python)
 	access(env, share(env))
 	stranger := account("Stranger@Example.org")
+	// the Node SDK's integration suites named their accounts so before they followed the scenario convention
+	account("test-1797716370@integration.zrok.io")
 	must(str.CreateName(&store.Name{NamespaceId: ns, Name: "kept-name", AccountId: python, Reserved: true}, trx))
 	must(str.CreateName(&store.Name{NamespaceId: ns, Name: "citest-1797716999", AccountId: canary}, trx))
 	must(str.CreateName(&store.Name{NamespaceId: ns, Name: "citest-1797716998", AccountId: stranger, Reserved: true}, trx))
@@ -395,7 +400,7 @@ func TestInventoryQuery(t *testing.T) {
 	leaked["environment|temporary"] = 1
 	leaked["share|temporary"] = 1
 	leaked["access|temporary"] = 1
-	leaked["account|unexpected"] = 1
+	leaked["account|unexpected"] = 2
 	leaked["name|unexpected"] = 3
 	leaked["frontend|unexpected"] = 1
 	leaked["namespace|unexpected"] = 1

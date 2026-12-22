@@ -3,6 +3,7 @@ import {enable, disable} from "../../src/zrok/enable";
 import {AdminApi, Configuration} from "../../src/api";
 import {metadataFile, identitiesDir, rootDir} from "../../src/zrok/paths";
 import {isolatedHome} from "../isolatedHome";
+import {randomBytes} from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 
@@ -18,6 +19,10 @@ export const shouldSkip = (): boolean => {
     return !getEndpoint() || !getAdminToken();
 }
 
+// the account's email follows the scenario account convention, 'scenario-<label>@zrok.internal', which the
+// integration workflow's controller inventory counts as a retained test account
+// (docker/compose/zrok2-instance/dangerous.docker.test.bash). the suites run in parallel workers, so the label is
+// random rather than a timestamp, which two suites can share.
 export const createTestAccount = async (endpoint: string, adminToken: string): Promise<string> => {
     let cfg = new Configuration({
         basePath: endpoint + "/api/v2",
@@ -26,7 +31,7 @@ export const createTestAccount = async (endpoint: string, adminToken: string): P
     let adminApi = new AdminApi(cfg);
     let res = await adminApi.createAccount({
         body: {
-            email: `test-${Date.now()}@integration.zrok.io`,
+            email: `scenario-node-sdk-${randomBytes(8).toString("hex")}@zrok.internal`,
             password: `test-password-${Date.now()}`,
         },
     });

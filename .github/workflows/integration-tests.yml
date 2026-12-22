@@ -13,6 +13,7 @@ on:  # yamllint disable-line rule:truthy
     paths:
       - 'sdk/python/**'
       - 'sdk/golang/**'
+      - 'sdk/nodejs/sdk/**'
       - 'docker/compose/zrok2-instance/**'
       - 'website/build/zrok2-instance/**'
       - 'nfpm/**'
@@ -24,6 +25,7 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/listing-scenario/**'
       - 'tests/portal-scenario/**'
       - 'tests/proxy-scenario/**'
+      - 'tests/node-sdk-scenario/**'
       - 'internal/proxytest/**'
       - 'tests/oidcprovider/**'
       - 'tests/browser/**'
@@ -32,6 +34,7 @@ on:  # yamllint disable-line rule:truthy
     paths:
       - 'sdk/python/**'
       - 'sdk/golang/**'
+      - 'sdk/nodejs/sdk/**'
       - 'docker/compose/zrok2-instance/**'
       - 'website/build/zrok2-instance/**'
       - 'nfpm/**'
@@ -42,6 +45,7 @@ on:  # yamllint disable-line rule:truthy
       - 'tests/listing-scenario/**'
       - 'tests/portal-scenario/**'
       - 'tests/proxy-scenario/**'
+      - 'tests/node-sdk-scenario/**'
       - 'internal/proxytest/**'
       - 'tests/oidcprovider/**'
       - 'tests/browser/**'
@@ -52,7 +56,7 @@ concurrency:
 
 jobs:
   # Docker Compose: build from source, start the full stack, run Python
-  # SDK integration tests against the live API.
+  # and Node SDK integration tests against the live API.
   docker-compose:
     name: Docker Compose + Python SDK
     runs-on: ubuntu-24.04
@@ -62,6 +66,10 @@ jobs:
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # the Node SDK's build and tests need Node.js 22.18 or later; the repository's .nvmrc selects 20 for the UIs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
 
       - name: Install Python SDK and example dependencies
         run: |
@@ -159,6 +167,66 @@ jobs:
           fi
           export ZROK2_ADMIN_TOKEN
           bash sdk/python/examples/test-examples.bash
+
+      # the Node SDK's controller-backed suites, test/integration/ alone: some unit tests assume no controller is
+      # configured. held as the Python run is, from Vitest's JUnit report. each suite creates a scenario account,
+      # retained as the inventory's scenario class, and releases the environment, share, access and name it creates.
+      - name: Run Node SDK integration tests
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          RESULTS: ${{ runner.temp }}/node-integration.xml
+        run: |
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          if [[ -z "${ZROK2_API_ENDPOINT}" || -z "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::error::ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set for the required integration run"
+            exit 1
+          fi
+          # the token is not exported: it reaches vitest and the results checker alone, never npm
+          NODE_VERSION="$(node --version)"
+          if ! [[ "${NODE_VERSION}" =~ ^v22\.(1[89]|[2-9][0-9])\.[0-9]+$ ]]; then
+            echo "::error::the Node SDK needs Node.js 22.18 or later on the 22.x line, not '${NODE_VERSION//[^A-Za-z0-9.]/?}'"
+            exit 1
+          fi
+          (cd sdk/nodejs/sdk && npm ci --no-audit --no-fund)
+          status=0
+          (cd sdk/nodejs/sdk && ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" node_modules/.bin/vitest run test/integration/ \
+            --reporter=default --reporter=junit --outputFile.junit="${RESULTS}") || status=$?
+          ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" python3 tests/integration-workflow/check-results.py --format junit \
+            --exit-status "${status}" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
+        timeout-minutes: 10
+
+      # the SDK as an application installs it: built from the checkout, packed, and installed in a clean consumer
+      # outside the SDK tree, which serves a unique response through express(share) on a public share; the harness
+      # fetches it through this instance's public frontend and requires it exactly, then the consumer releases the
+      # share and disables its environment. its scenario account is retained, as the inventory's scenario class.
+      - name: Run Node SDK packed consumer
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          ZROK2_FRONTEND_SCHEME: http
+          ZROK2_FRONTEND_PORT: '8080'
+        run: |
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
+          bash tests/node-sdk-scenario/packed-consumer.bash
+        timeout-minutes: 10
 
       # what the canary and the tests leave out, with the zrok2 binary of the candidate's controller container: private
       # access between two accounts' environments, public and named routing with unique payloads, and the metrics of
