@@ -8,6 +8,14 @@
 #
 # Usage (compose overlay):
 #   COMPOSE_FILE=compose.yml:compose.build.yml docker compose up -d --build
+#
+# The binary reports 'v2.0.x [developer build]' unless ZROK2_VERSION names a
+# version; ZROK2_HASH names the commit beside it, as the integration test does:
+#   --build-arg ZROK2_VERSION=v2.0.0-ci --build-arg ZROK2_HASH="$(git rev-parse --short HEAD)"
+#
+# Dockerfile.build.dockerignore keeps the instance's .env, the UIs' local
+# node_modules and dist, and other files the build does not read out of the
+# build context.
 
 # ── Stage 1a: Build main UI assets ───────────────────────────────────────────
 
@@ -15,7 +23,7 @@ FROM node:20-bookworm-slim AS ui-builder
 WORKDIR /src/ui
 COPY ui/package.json ui/package-lock.json* ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --ignore-scripts 2>/dev/null || npm install
+    npm ci --ignore-scripts
 COPY ui/ ./
 RUN npx vite build
 
@@ -25,29 +33,31 @@ FROM node:20-bookworm-slim AS agent-ui-builder
 WORKDIR /src/agent/agentUi
 COPY agent/agentUi/package.json agent/agentUi/package-lock.json* ./
 RUN --mount=type=cache,target=/root/.npm \
-    npm ci --ignore-scripts 2>/dev/null || npm install
+    npm ci --ignore-scripts
 COPY agent/agentUi/ ./
 RUN npx vite build
 
 # ── Stage 2: Build the Go binary ─────────────────────────────────────────────
 
-FROM golang:1.27.3-bookworm AS go-builder
+FROM golang:1.27.5-bookworm AS go-builder
+ARG ZROK2_VERSION=""
+ARG ZROK2_HASH=""
 WORKDIR /src
 # Cache Go module downloads across builds
 COPY go.mod go.sum ./
 RUN --mount=type=cache,target=/go/pkg/mod \
     go mod download
-# Copy built UI assets into the embed directories
+# Copy the source, then the UI assets built above into the embed directories,
+# so that no dist directory from the build context can replace them
+COPY . .
 COPY --from=ui-builder /src/ui/dist ui/dist/
 COPY --from=agent-ui-builder /src/agent/agentUi/dist agent/agentUi/dist/
-# Copy the rest of the source
-COPY . .
 # Mount both the module cache and the Go build cache so incremental
 # recompilation reuses object files from prior builds on this host.
 RUN --mount=type=cache,target=/go/pkg/mod \
     --mount=type=cache,target=/root/.cache/go-build \
     CGO_ENABLED=1 go build \
-      -ldflags="-s -w" \
+      -ldflags="-s -w -X github.com/openziti/zrok/v2/build.Version=${ZROK2_VERSION} -X github.com/openziti/zrok/v2/build.Hash=${ZROK2_HASH}" \
       -o /zrok2 \
       ./cmd/zrok2
 

@@ -1,23 +1,23 @@
 import {describe, it, expect, vi, beforeEach} from "vitest";
 import {enable, disable} from "../src/zrok/enable";
-import {mockRoot, disabledRoot} from "./fixtures";
+import {mockRoot, disabledRoot, apiCalls} from "./fixtures";
 import {Environment} from "../src/zrok/environment";
-import {Configuration} from "../src/api";
+import {Configuration, EnvironmentApi} from "../src/api";
 
 vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        EnvironmentApi: vi.fn().mockImplementation(() => ({
+        EnvironmentApi: vi.fn().mockImplementation(function () { return {
             enable: vi.fn().mockResolvedValue({
                 identity: "new-ziti-identity",
                 cfg: '{"ztAPI":"https://ctrl.zrok.io"}',
             }),
             disable: vi.fn().mockResolvedValue(undefined),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
-        })),
+        }; }),
     };
 });
 
@@ -33,7 +33,7 @@ describe("enable", () => {
         let root = disabledRoot();
         // mock client() to return a valid configuration
         root.client = vi.fn().mockResolvedValue(
-            new Configuration({basePath: "https://api-v2.zrok.io/api/v2"})
+            new Configuration({basePath: "https://zrok.invalid/api/v2"})
         );
         // mock setEnvironment and saveZitiIdentityNamed
         root.setEnvironment = vi.fn();
@@ -68,6 +68,7 @@ describe("disable", () => {
         let root = mockRoot();
         root.deleteEnvironment = vi.fn();
         await disable(root);
+        expect(apiCalls(EnvironmentApi, "disable")).toContainEqual([{body: {identity: "test-zid"}}]);
         expect(root.deleteEnvironment).toHaveBeenCalled();
     });
 });

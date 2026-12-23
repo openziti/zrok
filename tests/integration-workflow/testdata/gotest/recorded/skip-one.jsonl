@@ -1,0 +1,29 @@
+{"Time":"2026-12-19T13:52:37.168557138-05:00","Action":"start","Package":"example.com/integrationfixture/nofiles"}
+{"Time":"2026-12-19T13:52:37.168744006-05:00","Action":"output","Package":"example.com/integrationfixture/nofiles","Output":"?   \texample.com/integrationfixture/nofiles\t[no test files]\n"}
+{"Time":"2026-12-19T13:52:37.16876285-05:00","Action":"skip","Package":"example.com/integrationfixture/nofiles","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.322344656-05:00","Action":"start","Package":"example.com/integrationfixture/other"}
+{"Time":"2026-12-19T13:52:37.32247493-05:00","Action":"start","Package":"example.com/integrationfixture/sdk"}
+{"Time":"2026-12-19T13:52:37.324321684-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-19T13:52:37.324433314-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.324665446-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"ok  \texample.com/integrationfixture/other\t0.002s [no tests to run]\n"}
+{"Time":"2026-12-19T13:52:37.324694407-05:00","Action":"pass","Package":"example.com/integrationfixture/other","Elapsed":0.002}
+{"Time":"2026-12-19T13:52:37.325037787-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable"}
+{"Time":"2026-12-19T13:52:37.325065151-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"=== RUN   TestIntegrationEnableDisable\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325076456-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"--- PASS: TestIntegrationEnableDisable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325081172-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.325086134-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle"}
+{"Time":"2026-12-19T13:52:37.325089046-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"=== RUN   TestIntegrationShareLifecycle\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325094893-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"--- PASS: TestIntegrationShareLifecycle (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325098188-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.325101378-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle"}
+{"Time":"2026-12-19T13:52:37.325103979-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"=== RUN   TestIntegrationAccessLifecycle\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.32510941-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"--- PASS: TestIntegrationAccessLifecycle (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325112784-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.32511625-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview"}
+{"Time":"2026-12-19T13:52:37.325118856-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"=== RUN   TestIntegrationOverview\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325125483-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"    sdk_test.go:40: controller has no overview\n"}
+{"Time":"2026-12-19T13:52:37.325141888-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"--- SKIP: TestIntegrationOverview (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325146342-05:00","Action":"skip","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Elapsed":0}
+{"Time":"2026-12-19T13:52:37.325149225-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:37.325436739-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"ok  \texample.com/integrationfixture/sdk\t0.002s\n"}
+{"Time":"2026-12-19T13:52:37.325468609-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Elapsed":0.003}

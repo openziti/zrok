@@ -1,0 +1,3 @@
+#!/usr/bin/env bash
+# stands in for sudo in the workflow regression tests
+exec "$@"

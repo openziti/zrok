@@ -1,0 +1,29 @@
+#!/usr/bin/env bash
+# stands in for curl in the authentication portal step's tests. it serves a file of the v2.0.12 release from
+# $FAKE_RELEASE, and only when asked as the step must ask: for a URL of that release, over HTTPS alone, failing on an
+# HTTP error, into a named file. anything else is refused, recorded in $FAKE_STATE/refused, and fails the test.
+# FAKE_CURL=fail fails every download as curl fails on an HTTP error.
+set -o errexit -o nounset -o pipefail
+printf 'curl %s\n' "$*" >> "${FAKE_STATE}/calls"
+refuse() { echo "fake curl: refusing '$*'" >&2; printf 'curl %s\n' "$*" >> "${FAKE_STATE}/refused"; exit 99; }
+release=https://github.com/openziti/zrok/releases/download/v2.0.12/
+output="" url="" fail=0 proto=0
+while (( $# )); do
+    case "$1" in
+        --output) output="$2"; shift ;;
+        --proto) [[ "$2" == "=https" ]] && proto=1; shift ;;
+        --fail) fail=1 ;;
+        --tlsv1.2|--silent|--show-error|--location) ;;
+        --retry|--max-time) shift ;;
+        -*) refuse "unexpected option $1" ;;
+        *) url="$1" ;;
+    esac
+    shift
+done
+(( fail && proto )) || refuse "without --fail and --proto =https"
+[[ "${url}" == "${release}"* && -n "${output}" ]] || refuse "'${url}' into '${output}'"
+if [[ "${FAKE_CURL:-}" == fail ]]; then
+    echo "curl: (22) The requested URL returned error: 404" >&2
+    exit 22
+fi
+cp "${FAKE_RELEASE}/${url#"${release}"}" "${output}"

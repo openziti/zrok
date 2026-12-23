@@ -1,0 +1,14 @@
+{"Time":"2026-12-19T13:52:40.032685802-05:00","Action":"start","Package":"example.com/integrationfixture/nofiles"}
+{"Time":"2026-12-19T13:52:40.032834554-05:00","Action":"output","Package":"example.com/integrationfixture/nofiles","Output":"?   \texample.com/integrationfixture/nofiles\t[no test files]\n"}
+{"Time":"2026-12-19T13:52:40.032850634-05:00","Action":"skip","Package":"example.com/integrationfixture/nofiles","Elapsed":0}
+{"ImportPath":"example.com/integrationfixture/sdk [example.com/integrationfixture/sdk.test]","Action":"build-output","Output":"# example.com/integrationfixture/sdk [example.com/integrationfixture/sdk.test]\n"}
+{"ImportPath":"example.com/integrationfixture/sdk [example.com/integrationfixture/sdk.test]","Action":"build-output","Output":"sdk/broken_test.go:5:17: undefined: undefinedFunction\n"}
+{"ImportPath":"example.com/integrationfixture/sdk [example.com/integrationfixture/sdk.test]","Action":"build-fail"}
+{"Time":"2026-12-19T13:52:40.203010344-05:00","Action":"start","Package":"example.com/integrationfixture/other"}
+{"Time":"2026-12-19T13:52:40.203066991-05:00","Action":"start","Package":"example.com/integrationfixture/sdk"}
+{"Time":"2026-12-19T13:52:40.203118918-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"FAIL\texample.com/integrationfixture/sdk [build failed]\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:40.203134089-05:00","Action":"fail","Package":"example.com/integrationfixture/sdk","Elapsed":0,"FailedBuild":"example.com/integrationfixture/sdk [example.com/integrationfixture/sdk.test]"}
+{"Time":"2026-12-19T13:52:40.205136839-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-19T13:52:40.20520867-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:40.20542478-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"ok  \texample.com/integrationfixture/other\t0.002s [no tests to run]\n"}
+{"Time":"2026-12-19T13:52:40.205456675-05:00","Action":"pass","Package":"example.com/integrationfixture/other","Elapsed":0.002}

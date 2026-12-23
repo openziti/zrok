@@ -34,12 +34,13 @@
   "devDependencies": {
     "@types/express": "^5.0.0",
     "@types/node": "^22.13.5",
-    "tsup": "^8.4.0",
+    "tsup": "^9.0.0",
     "typescript": "^5.7.3",
-    "vitest": "^3.0.7"
+    "vite": "^7.3.8",
+    "vitest": "^5.1.2"
   },
   "dependencies": {
     "@openziti/ziti-sdk-nodejs": "^0.29.0",
-    "express": "^4.21.2"
+    "express": "^4.22.3"
   }
 }

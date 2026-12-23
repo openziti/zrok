@@ -26,10 +26,12 @@ class ShareRequest:
     BackendMode: BackendMode
     ShareMode: ShareMode
     Target: str
+    # v1 only. zrok v2 selects namespaces with NameSelections; a public share that sets Frontends is refused.
     Frontends: list[str] = field(default_factory=list)
     BasicAuth: list[str] = field(default_factory=list)
     OauthProvider: str = ""
     OauthEmailAddressPatterns: list[str] = field(default_factory=list)
+    # a duration such as "3h", sent as the request's oauthRefreshInterval; empty leaves the frontend's default
     OauthAuthorizationCheckInterval: str = ""
     Reserved: bool = False
     UniqueName: str = ""
@@ -86,6 +88,13 @@ class EnableRequest:
 class NameSelection:
     NamespaceToken: str = ""
     Name: str = ""
+
+
+def ParseNameSelection(value: str) -> NameSelection:
+    """Converts '<namespaceToken>[:<name>]' into a NameSelection, as the Go SDK's ParseNameSelection does; without a
+    name, Name is empty."""
+    token, _, name = value.partition(":")
+    return NameSelection(NamespaceToken=token, Name=name)
 
 
 @dataclass

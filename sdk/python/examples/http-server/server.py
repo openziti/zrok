@@ -33,10 +33,11 @@ if __name__ == '__main__':
         shr = zrok2.share.CreateShare(root=root, request=ShareRequest(
             BackendMode=zrok2.model.PROXY_BACKEND_MODE,
             ShareMode=zrok2.model.PUBLIC_SHARE_MODE,
-            Frontends=['public'],
+            NameSelections=[zrok2.share.DefaultNameSelection(root)],
             Target="http-server"
         ))
         shrToken = shr.Token
+        # each endpoint is a host name; the frontend's scheme and port are the instance's
         print("Access server at the following endpoints: ", "\n".join(shr.FrontendEndpoints or []))
 
         def removeShare():

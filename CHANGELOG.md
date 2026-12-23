@@ -2,6 +2,84 @@
 
 ## Unreleased
 
+## v2.0.13
+
+NOTICE: **Disable `acme_server` in Caddyfile shares**, including on v2.0.12. A remote client can cause excessive CPU use or crash the share. Remove the directive, restart the share and leave it disabled until zrok ships the upstream Caddy fix.
+
+NOTICE: **One request can crash Node.js SDK applications that use the Express adapter with `express.json()` or other `body-parser` middleware.** Run `npm update express body-parser` in your application. Use `npm ls body-parser` to confirm every copy is [patched](https://github.com/advisories/GHSA-27r3-jxmh-p828) to 1.20.9 or later on 1.x or 2.4.0 or later on 2.x.
+
+CHANGE: **Caddyfile shares using `http://` for telemetry can now send credentials in plaintext even with `OTEL_EXPORTER_OTLP_INSECURE=false`.** Before upgrading, use `https://` with a trusted certificate wherever you send credentials. The URL scheme now takes precedence for both traces and metrics. With `http://`, `INSECURE=false` and `OTEL_EXPORTER_OTLP_CERTIFICATE` set, OTLP/HTTP shares fail to start and OTLP/gRPC still uses TLS. gRPC endpoints without a scheme still follow the insecure setting.
+
+CHANGE: **Caddyfile authentication portals need new settings for HTTPS sign-in.** Without them, redirects can use HTTP and provider sign-in can fail. For HTTPS-only shares, put the [`zrok_https` directives](https://github.com/openziti/zrok/blob/main/etc/caddy/README.md#authentication-portals) inside `route` before every `authenticate with` and `authorize with`, then restart the share.
+
+CHANGE: **SAML sign-in must start at the share.** Enable service-provider-initiated sign-in and point dashboard tiles to `https://<share>/auth/saml/<realm>`. Check the [provider requirements](https://github.com/openziti/zrok/blob/main/etc/caddy/README.md#upgrading-from-zrok-v2012-or-earlier) for the signing certificate, audience, name identifier and signature.
+
+CHANGE: **Five wrong passwords can lock every visitor out of password sign-in for five minutes.** On public shares, configure [`zrok_visitor_address`](https://github.com/openziti/zrok/blob/main/etc/caddy/README.md#tell-visitors-apart) so the portal counts failures per visitor. Policies using `validate source address` also need it to keep sessions alive across frontend connections.
+
+CHANGE: **The Caddyfile portal cookie changed from `access_token` to `AUTHP_ACCESS_TOKEN`.** Follow the [upgrade guide](https://github.com/openziti/zrok/blob/main/etc/caddy/README.md#upgrading-from-zrok-v2012-or-earlier) to drop the old cookie and avoid sign-in failures. Set `trust login redirect uri` for the public host and any nonstandard HTTPS port to return visitors to the requested page after sign-in.
+
+CHANGE: **The Python SDK now rejects v1 public share options with `ValueError`.** In `ProxyShare.create`, replace `frontends` and `unique_name` with `name_selections`. In `ShareRequest`, replace `Frontends` and `UniqueName` with `NameSelections`. For a stable address, [create a name once](sdk/python/examples/proxy/README.md#using-a-name-you-created) and select it with `NameSelection(NamespaceToken='public', Name='<name>')`. `ProxyShare` releases the share on normal interpreter exit. With `CreateShare`, call `DeleteShare` yourself. In both cases the name stays reserved.
+
+CHANGE: **The Python proxy example now takes `--namespace <token>[:<name>]` in place of `-f`/`--frontends` and `-n`/`--unique-name`.** Repeat it for multiple namespaces. If your only default is `default_frontend`, pass a selection to `ProxyShare.create` or the examples, or set a v2 default with `zrok2 config set defaultNamespace <token>` or `ZROK2_DEFAULT_NAMESPACE`. `ProxyShare.create` rejects `name_selections` on private shares.
+
+CHANGE: **Default directory listings no longer load in cross-origin frames.** Link to the listing instead. This applies to `--backend-mode web` and Caddy's default `file_server browse` template. Custom templates, files and user-supplied `index.html` pages are unaffected.
+
+CHANGE: **Node.js 20 is no longer supported for building or testing the Node.js SDK.** Use Node.js 22.18+ on 22.x, 24.11+ on 24.x, or 26+. Applications can still run the built SDK on Node.js 20 or 22.
+
+CHANGE: **OIDC sign-in now rejects RSA signing keys larger than 4,096 bits.** Existing OAuth session cookies remain valid with the same configuration.
+
+CHANGE: **The metrics consumer and dynamic frontend now reject RabbitMQ prefetch counts above 65,535.** Reduce any higher values before upgrading.
+
+CHANGE: **Docker Compose source builds now include the metrics bridge and exclude `.env`, `.key` and `.pem` files.** Use BuildKit with `compose.build.yml`. Earlier builds could leave credentials in the builder's cache, even though the final image excluded them. Review access to the builder and its caches, and rotate potentially exposed credentials. Stale UI assets no longer overwrite fresh builds, and mismatched UI lockfiles fail the build.
+
+FIX: Caddyfile shares now reject [SAML signatures with multiple references](https://github.com/advisories/GHSA-479m-364c-43vc) that could let someone sign in as another user.
+
+FIX: Caddyfile shares now limit SAML response nesting and signature size before verification to prevent excessive memory use. See the [crewjam/saml](https://github.com/crewjam/saml/security/advisories/GHSA-gcm9-vvgq-cp65) and [goxmldsig](https://github.com/russellhaering/goxmldsig/security/advisories/GHSA-qhrp-hfff-vphr) advisories.
+
+FIX: Caddy 2.11.9 prevents clients from reading restricted files on shares that use `{host}` in `root` or deny paths before `try_files`, `rewrite` or `php_fastcgi`. See [GHSA-r766](https://github.com/caddyserver/caddy/security/advisories/GHSA-r766-rf9f-588h), [GHSA-25cw](https://github.com/caddyserver/caddy/security/advisories/GHSA-25cw-38mq-q7m6), [GHSA-69hv](https://github.com/caddyserver/caddy/security/advisories/GHSA-69hv-5jfc-mvmv) and [GHSA-f278](https://github.com/caddyserver/caddy/security/advisories/GHSA-f278-mgc7-46j3).
+
+FIX: Official builds use Go 1.27.5 and `golang.org/x/net` v0.64.0 to prevent excessive CPU use when processing [HTTP/2 response trailers](https://pkg.go.dev/vuln/GO-2026-7052) and [long internationalized host names](https://pkg.go.dev/vuln/GO-2026-7051). For source builds, use Go 1.26.12 or later on the 1.26 line, or Go 1.27.5 or later. The toolchain update also fixes GO-2026-6859, GO-2026-7037, GO-2026-7038, GO-2026-7039 and GO-2026-7049.
+
+FIX: OTLP exporters in Caddyfile shares no longer [print malformed header or endpoint settings](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-g3pw-h497-xqr9). If those settings contained credentials, restrict access to earlier logs and rotate any credentials they may have exposed. HTTP export failures still log the endpoint path. Put credentials in headers.
+
+FIX: OpenTelemetry Go v1.48.0 enforces [span attribute length limits](https://github.com/advisories/GHSA-q7gw-24fr-5p69) even for replacement characters and [bounds memory use](https://pkg.go.dev/vuln/GO-2026-6975) when parsing `baggage` headers.
+
+FIX: [Invalid UTF-8 in a span attribute](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-49pp-h3pg-v763) no longer causes the OTLP/HTTP or OTLP/gRPC exporter to drop the entire trace batch.
+
+FIX: OTLP exporters now abandon retries when a collector [requests a delay beyond the retry limit](https://github.com/open-telemetry/opentelemetry-go/security/advisories/GHSA-fjhj-hvgg-j937). HTTP trace exports retry failed connections.
+
+CHANGE: **`OTEL_EXPORTER_OTLP_TIMEOUT` now covers the entire HTTP export, including retries.** Stopping a share while its collector is down can take the full timeout (10 seconds by default). The agent allows public share workers five seconds to stop, so a pending trace batch can be lost.
+
+CHANGE: **Replace `OTEL_GO_X_METRIC_EXPORT_BATCH_SIZE` with `OTEL_METRIC_EXPORT_MAX_BATCH_SIZE`** to limit data points per request. The old setting has no effect.
+
+CHANGE: OTLP/gRPC now ignores paths in endpoint URLs. Empty sampler settings count as unset, and nonpositive span queue or batch sizes use the defaults. OpenTelemetry reports resource schema v1.45.0 and writes console attributes as plain JSON values.
+
+FIX: Node.js SDK tests now use temporary home directories. If earlier tests removed your `~/.zrok2` environment, run `zrok2 enable` again. Check the old environment's host, description, address and creation time before releasing it in the console. Releasing it also ends its shares and accesses.
+
+CHANGE: The Node.js SDK now requires Express `^4.22.3` to allow patched versions of `body-parser`, `qs`, `proxy-addr` and `path-to-regexp`.
+
+FIX: Python's `ProxyShare.create` and the `proxy` and `http-server` examples now select the default namespace (normally `public`). The lower-level `CreateShare` still creates a public share without an endpoint if you omit `NameSelections`. Pass `NameSelections=[zrok2.share.DefaultNameSelection(root)]` for the default. Use the frontend's scheme and port with each returned host name.
+
+FIX: The Python SDK works again with `openziti` 1.5 and later. If an identity fails to load, the error names the file and cause. `Dialer` connects by service name instead of treating the share token as a host name.
+
+FIX: Python's `Listener.accept()` now waits for a client on Linux and macOS. In the `pastebin` example, `copyto` announces the share once it is listening. Both commands exit with a nonzero status on failure. `pastefrom` fails on empty transfers and writes only pasted content to stdout.
+
+FIX: The web console and API now show the target of shares created with the Python SDK.
+
+FIX: Public shares created with the Python SDK now honor `OauthAuthorizationCheckInterval`. Previously the frontend always rechecked OAuth sessions every three hours.
+
+FIX: The Python SDK returns an empty `FrontendEndpoints` list instead of `None` for shares without endpoints.
+
+CHANGE: Default directory listings now show the zrok rocket, total file size and sorting controls in grid view.
+
+FIX: Grid previews now load for AVIF images and filenames containing `#`, `?`, `%` or `:`.
+
+FIX: Directory listings now omit files hidden by path and show directory links correctly when the URL contains spaces or other escaped characters.
+
+CHANGE: Account verification, password reset and limit warning emails now ask Exchange and Outlook to suppress automatic replies with `X-Auto-Response-Suppress: All`.
+
+CHANGE: The documentation site now uses Mermaid 11.17.2 and Docusaurus 3.10.2. Sequence diagrams have darker lines and borders in light mode. Sidebar tooltips are gone, and folder icons may appear monochrome.
+
 ## v2.0.12
 
 CHANGE: **`zrok2 admin delete namespace` now refuses, naming the shares, while any share is running on a name in the namespace**, and when it succeeds it also releases the namespace's names, access grants and frontend mappings. Before, it removed only the namespace: shares on it were left running, its names stayed counted against their owners where nobody could see or delete them, and a frontend whose default namespace had been deleted could not be given a new default. End the running shares with `zrok2 admin delete share` first.

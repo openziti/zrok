@@ -1,0 +1,31 @@
+#!/usr/bin/env bash
+# stands in for go in the workflow regression tests. it prints a go test -json stream recorded from real go by
+# ../gotest/record.bash, from $FAKE_GO_RECORDINGS, and exits with that run's status. like the real integration tests,
+# every test skips when the endpoint or admin token is missing; otherwise FAKE_GO names the recording. three modes
+# alter the passing recording: no-terminal drops its last event (the package's pass), empty-object adds '{}', and
+# malformed adds a line that is not json; bad-exit replays it with status 2. it records what it was given in
+# $FAKE_STATE, with the token as a digest.
+set -o errexit -o nounset -o pipefail
+{
+    echo "token_sha256=$(printf '%s' "${ZROK2_ADMIN_TOKEN:-}" | sha256sum | cut -d' ' -f1)"
+    echo "endpoint=${ZROK2_API_ENDPOINT:-}"
+    echo "args=$*"
+} > "${FAKE_STATE}/go.env"
+
+mode="${FAKE_GO:-pass}"
+if [[ -z "${ZROK2_API_ENDPOINT:-}" || -z "${ZROK2_ADMIN_TOKEN:-}" ]]; then
+    mode=skip-all
+fi
+rec="${FAKE_GO_RECORDINGS}"
+case "${mode}" in
+    no-terminal)  sed '$d' "${rec}/pass.jsonl"; exit 0 ;;
+    empty-object) cat "${rec}/pass.jsonl"; echo '{}'; exit 0 ;;
+    malformed)    cat "${rec}/pass.jsonl"; echo '--- this is not an event'; exit 0 ;;
+    bad-exit)     cat "${rec}/pass.jsonl"; exit 2 ;;
+esac
+if [[ ! -f "${rec}/${mode}.jsonl" ]]; then
+    echo "fake go: unknown mode '${mode}'" >&2
+    exit 64
+fi
+cat "${rec}/${mode}.jsonl"
+exit "$(cat "${rec}/${mode}.status")"

@@ -3,6 +3,7 @@ package dynamicProxy
 import (
 	"context"
 	"encoding/json"
+	"math"
 	"net"
 	"time"
 
@@ -49,8 +50,8 @@ func buildAmqpSubscriber(app *da.Application[*config]) error {
 }
 
 func newAmqpSubscriber(cfg *config) (*amqpSubscriber, error) {
-	if cfg.AmqpSubscriber.Prefetch <= 0 {
-		return nil, errors.Errorf("amqp_subscriber.prefetch must be positive, got '%d'", cfg.AmqpSubscriber.Prefetch)
+	if prefetch := cfg.AmqpSubscriber.Prefetch; prefetch <= 0 || prefetch > math.MaxUint16 {
+		return nil, errors.Errorf("amqp_subscriber.prefetch must be between '1' and '%d', got '%d'", math.MaxUint16, prefetch)
 	}
 	ctx, cancel := context.WithCancel(context.Background())
 

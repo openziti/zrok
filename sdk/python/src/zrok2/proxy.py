@@ -12,10 +12,10 @@ import requests
 from flask import Flask, Response, request
 from waitress import serve
 from zrok2.environment.root import Root
-from zrok2.model import (PROXY_BACKEND_MODE, PUBLIC_SHARE_MODE, PRIVATE_SHARE_MODE, Share,  # noqa: E501
-                         ShareRequest)
+from zrok2.model import (PROXY_BACKEND_MODE, PUBLIC_SHARE_MODE, PRIVATE_SHARE_MODE, NameSelection,  # noqa: E501
+                         Share, ShareRequest)
 from zrok2.overview import Overview
-from zrok2.share import CreateShare, ReleaseReservedShare
+from zrok2.share import CreateShare, DefaultNameSelection, ReleaseReservedShare
 
 import zrok2
 
@@ -68,21 +68,42 @@ class ProxyShare:
 
     @classmethod
     def create(cls, root: Root, target: str, share_mode: str = PUBLIC_SHARE_MODE, unique_name: Optional[str] = None,
-               frontends: Optional[List[str]] = None, verify_ssl: bool = True) -> 'ProxyShare':
+               frontends: Optional[List[str]] = None, verify_ssl: bool = True,
+               name_selections: Optional[List[NameSelection]] = None) -> 'ProxyShare':
         """
-        Create a new proxy share, handling reservation and cleanup logic based on unique_name.
+        Create a new proxy share. A share created here is released at exit unless it is a private share with a
+        unique_name.
 
         Args:
             root: The zrok root environment
             target: Target URL or service to proxy to
-            unique_name: Optional unique name for a reserved share
-            frontends: Optional list of frontends to use, takes precedence over root's default_frontend
+            unique_name: zrok v1 only. Refused for a public share; to reach a public share at a name you have
+                created, select it with name_selections. Kept for a private share as before.
+            frontends: Not supported by zrok v2, which selects namespaces instead; refused for a public share and
+                ignored for a private one
             verify_ssl: Whether to verify SSL certificates when forwarding requests.
+            name_selections: The namespaces, and optionally names, a public share is reachable through. Without
+                them a public share uses zrok2.share.DefaultNameSelection. Refused for a private share.
 
         Returns:
             ProxyShare instance configured with the created share
         """
-        # First check if we have an existing reserved share with this name
+        # refusals come before any lookup or request. a v1 frontend name is not a namespace token, so a public share
+        # refuses it rather than reinterpreting it; a private share ignores it, as before. a public share's unique
+        # name would never reach the controller, and the share it named would not be released at exit.
+        if share_mode == PUBLIC_SHARE_MODE:
+            if frontends:
+                raise ValueError("frontends are not supported by zrok v2; select namespaces with name_selections, "
+                                 "for example [NameSelection(NamespaceToken='public')]")
+            if unique_name:
+                raise ValueError("unique_name is not supported for a public share by zrok v2; to reach the share at a "
+                                 "name you have created (zrok2 create name), select it: "
+                                 "name_selections=[NameSelection(NamespaceToken='<namespace>', Name='<name>')]")
+        elif name_selections:
+            raise ValueError("name_selections apply only to a public share; a private share is not reachable "
+                             "through a namespace")
+
+        # First check if we have an existing reserved share with this name (private shares only)
         if unique_name:
             existing_share = cls._find_existing_share(root, unique_name)
             if existing_share:
@@ -96,20 +117,15 @@ class ProxyShare:
                 )
 
         # Compose the share request
-        share_frontends = []
-        if share_mode == PUBLIC_SHARE_MODE:
-            if frontends:
-                share_frontends = frontends
-            elif root.cfg and root.cfg.DefaultFrontend:
-                share_frontends = [root.cfg.DefaultFrontend]
-            else:
-                share_frontends = ['public']
+        selections = list(name_selections or [])
+        if share_mode == PUBLIC_SHARE_MODE and not selections:
+            selections = [DefaultNameSelection(root)]
 
         share_request = ShareRequest(
             BackendMode=PROXY_BACKEND_MODE,
             ShareMode=share_mode,
             Target=target,
-            Frontends=share_frontends,
+            NameSelections=selections,
             Reserved=True
         )
         if unique_name:

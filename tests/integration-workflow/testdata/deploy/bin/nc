@@ -1,0 +1,5 @@
+#!/usr/bin/env bash
+# stands in for nc in the deployment script tests: 'nc -zv' (is the port taken?) finds nothing listening, and
+# 'nc -z' (is the service up?) succeeds
+[[ "${1:-}" == "-zv" ]] && exit 1
+exit 0

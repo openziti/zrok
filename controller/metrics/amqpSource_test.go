@@ -23,6 +23,11 @@ func TestAmqpSourcePrefetchDefaults(t *testing.T) {
 	require.Error(t, err)
 }
 
+func TestAmqpSourceRejectsPrefetchAboveWireLimit(t *testing.T) {
+	_, err := LoadAmqpSource(map[string]any{"prefetch": 65536})
+	require.EqualError(t, err, "metrics.agent.source.prefetch must be between '0' and '65535', got '65536'")
+}
+
 func TestAmqpSourceStopDuringHandshake(t *testing.T) {
 	listener, err := net.Listen("tcp", "127.0.0.1:0")
 	require.NoError(t, err)

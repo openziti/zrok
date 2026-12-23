@@ -29,7 +29,7 @@ A complete set that comes back empty while the map is non-empty is logged at war
 
 ## Subscriber acknowledgement
 
-The subscriber consumes its own queue, exclusive and deleted with the process, with manual acknowledgement and a prefetch of `amqp_subscriber.prefetch` (default 64).
+The subscriber consumes its own queue, exclusive and deleted with the process, with manual acknowledgement. Set `amqp_subscriber.prefetch` to a value from 1 through 65,535. The default is 64.
 
 | Delivery | Settlement |
 | --- | --- |

@@ -1,0 +1,43 @@
+#!/usr/bin/env bash
+# stands in for npm in the workflow regression tests. it records each call and its directory in $FAKE_STATE/npm.log.
+# 'ci' and 'run build' do nothing; 'pack' packs the stub SDK in $FAKE_NODE_PACKAGE as the real tarball is named;
+# 'install <tarball>' extracts it into node_modules/@openziti/zrok2, as npm installs a tarball, with fake.json telling
+# the stub where to record its calls (FAKE_STATE), how to behave (FAKE_SDK) and which loopback port its simulated
+# frontend serves (FAKE_FRONTEND_PORT); the consumer itself is given none of this environment. FAKE_NPM selects a
+# failure: ci-fail, build-fail, pack-none, pack-two or install-fail. it fails whenever it is given ZROK2_ADMIN_TOKEN.
+set -o errexit -o nounset -o pipefail
+# dependency installation and the build never get the admin token
+if [[ -n "${ZROK2_ADMIN_TOKEN+set}" ]]; then
+    echo "fake npm: received ZROK2_ADMIN_TOKEN" >&2
+    exit 70
+fi
+echo "npm $* in ${PWD}" >> "${FAKE_STATE}/npm.log"
+mode="${FAKE_NPM:-}"
+case "${1:-}" in
+    --version) echo 10.9.9 ;;
+    ci)
+        [[ "${mode}" != ci-fail ]] || { echo "npm error simulated ci failure" >&2; exit 1; } ;;
+    run)
+        [[ "${2:-}" == build && "${mode}" != build-fail ]] || { echo "npm error simulated build failure" >&2; exit 1; } ;;
+    pack)
+        [[ "${2:-}" == --pack-destination && -d "${3:-}" ]] || { echo "npm error unexpected pack arguments" >&2; exit 64; }
+        case "${mode}" in
+            pack-none) ;;
+            pack-two)
+                tar -czf "$3/openziti-zrok2-2.0.0.tgz" -C "$(dirname "${FAKE_NODE_PACKAGE}")" package
+                tar -czf "$3/openziti-zrok2-1.0.0.tgz" -C "$(dirname "${FAKE_NODE_PACKAGE}")" package ;;
+            *)
+                tar -czf "$3/openziti-zrok2-2.0.0.tgz" -C "$(dirname "${FAKE_NODE_PACKAGE}")" package
+                echo "openziti-zrok2-2.0.0.tgz" ;;
+        esac ;;
+    install)
+        [[ "${mode}" != install-fail ]] || { echo "npm error simulated install failure" >&2; exit 1; }
+        tarball="${*: -1}"
+        [[ "${tarball}" == /*.tgz && -f "${tarball}" ]] || { echo "npm error not a tarball: '${tarball}'" >&2; exit 64; }
+        mkdir -p node_modules/@openziti/zrok2
+        tar -xzf "${tarball}" --strip-components=1 -C node_modules/@openziti/zrok2
+        printf '{"state":"%s","mode":"%s","port":%s}\n' "${FAKE_STATE}" "${FAKE_SDK:-pass}" "${FAKE_FRONTEND_PORT:-0}" \
+            > node_modules/@openziti/zrok2/fake.json ;;
+    *)
+        echo "fake npm: unexpected '$*'" >&2; exit 64 ;;
+esac

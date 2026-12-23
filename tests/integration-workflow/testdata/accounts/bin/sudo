@@ -1,0 +1,22 @@
+#!/usr/bin/env bash
+# stands in for sudo in the account scenario step's tests. it runs the step's file commands only on paths under
+# $FAKE_ROOT, and the fake systemctl and journalctl beside it; anything else is refused, recorded in
+# $FAKE_STATE/refused, and fails the test.
+set -o errexit -o nounset -o pipefail
+printf 'sudo %s\n' "$*" >> "${FAKE_STATE}/calls"
+bin="$(dirname "$(readlink -f "$0")")"
+refuse() { echo "fake sudo: refusing '$*'" >&2; printf 'sudo %s\n' "$*" >> "${FAKE_STATE}/refused"; exit 99; }
+cmd="${1:?}"
+shift
+case "${cmd}" in
+    systemctl|journalctl)
+        exec "${bin}/${cmd}" "$@" ;;
+    cat|tee|install|mkdir|rm)
+        for a in "$@"; do
+            if [[ "${a}" == /* && "${a}" != "${FAKE_ROOT}"/* ]]; then
+                refuse "${cmd}" "$@"
+            fi
+        done
+        exec "$(type -P "${cmd}")" "$@" ;;
+esac
+refuse "${cmd}" "$@"

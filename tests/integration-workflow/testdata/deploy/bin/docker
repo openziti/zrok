@@ -1,0 +1,681 @@
+#!/usr/bin/env bash
+# stands in for docker in the deployment script tests. 'compose up' and the canary receive the instance's
+# credentials from its .env, as compose would; logs, status and diagnostics print every credential the services were
+# given, as a careless service might.
+#
+# images and containers are kept in $FAKE_STATE/images, tags and containers. 'compose' resolves each service's image,
+# pull policy, build and profiles from $FAKE_STATE/compose-model, which the test writes from the real compose files,
+# merged in the order the command names them (-f, or COMPOSE_FILE), and interpolates ${VAR}, ${VAR:-default} and
+# ${VAR:?message} from the environment and then the instance's .env, as compose does. 'up' pulls what a service
+# lacks unless its pull policy is never, builds, and then creates each container from the image its name has at that
+# moment; 'run' runs the canary command extracted from compose.canary.yml ($FAKE_STATE/canary.sh) with the
+# environment that file declares ($FAKE_STATE/canary.env), as the container would get it. 'build' records the files
+# of its context in $FAKE_STATE/build-context-<n>, and a pulled image is recorded in $FAKE_STATE/pulled.
+#
+# an image's build identity, the version its zrok2 binary reports, is the build's ZROK2_VERSION and ZROK2_HASH, or a
+# developer build without them; a pulled zrok2 image reports a release. the controller container's image sets the
+# version the fake curl reports.
+#
+#   FAKE_FAIL                build (the build fails), build-untagged (it leaves no image), no-revision-label (it
+#                            labels none), no-image-id (inspecting the candidate gives no ID), untag-before-up (the
+#                            candidate disappears before 'up'), compose-up, canary, agent-stats, metrics, down (the
+#                            tear down fails and removes nothing), down-keeps-volume (it leaves the database's volume
+#                            and reports success), docker-ls (listing containers, networks or volumes fails), and the
+#                            inventory's psql and psql-partial (fake_inventory)
+#   FAKE_CONTAINER_IMAGE     comma-separated <service>=<image>: that service's container runs the image named, pulled
+#   FAKE_STALE               comma-separated services whose container runs an earlier image under the same name
+#   FAKE_NO_CONTAINER        comma-separated services that have no container
+#   FAKE_RUN_RM              the canary's container is removed when it exits, as with --rm
+#   FAKE_CONTAINER_STATE     comma-separated <service>=<state>:<exit status>, the state a service's container is left in
+#   FAKE_FOREIGN_CANARY      a container of another project already holds the canary's container name
+#
+# a container has an ID, the compose project (COMPOSE_PROJECT_NAME, or the directory's name) and service it belongs
+# to, whether it is a one-off 'run', its image, state and exit status. 'compose down' removes the project's service
+# containers and leaves its one-off ones, which a caller removes itself; 'run --name' fails when the name is taken.
+# 'compose up' creates the project's network and volumes, in $FAKE_STATE/networks and volumes, each labelled with the
+# project, and 'down' removes the network, and with -v the volumes. 'ps', 'network ls' and 'volume ls' list them by
+# that label. 'compose exec postgresql psql' answers the inventory (fake_inventory) while the database runs.
+#
+# for the end-to-end scenarios, 'compose cp' copies the zrok2 of the controller's container: a fake zrok2 reporting
+# the identity of the image that container runs. the frontend's configuration, its restart and its log, the broker's
+# rabbitmqctl and InfluxDB's usage of a share answer from the fake world (fakelib.bash). 'inspect' shows a container's
+# process, which a restart of the frontend replaces.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "docker $*"
+
+unexpected() { echo "fake docker: unexpected 'docker $*'" >&2; echo "docker $*" >> "${FAKE_STATE}/refused"; exit 99; }
+
+images="${FAKE_STATE}/images"
+tags="${FAKE_STATE}/tags"
+containers="${FAKE_STATE}/containers"
+networks="${FAKE_STATE}/networks"
+volumes="${FAKE_STATE}/volumes"
+mkdir -p "${images}" "${tags}" "${containers}" "${networks}" "${volumes}"
+
+if [[ -n "${FAKE_FOREIGN_CANARY:-}" && ! -e "${FAKE_STATE}/foreign-canary-created" ]]; then
+    printf 'id=%s\nproject=elsewhere\nservice=web\nref=nginx:1\nimage=sha256:%s\nstate=running\nexit=0\noneoff=0\n' \
+        "$(fake_digest "a foreign container")" "$(fake_digest "a foreign image")" > "${containers}/zrok2-instance-canary-candidate"
+    touch "${FAKE_STATE}/foreign-canary-created"
+fi
+
+container_field() { sed -n "s/^$2=//p" "$1"; }
+
+# the file of a container named by name or ID
+container_file() {
+    local f
+    [[ -f "${containers}/$1" ]] && { printf '%s' "${containers}/$1"; return 0; }
+    for f in "${containers}"/*; do
+        [[ -f "${f}" && "$(container_field "${f}" id)" == "$1" ]] && { printf '%s' "${f}"; return 0; }
+    done
+    return 1
+}
+
+# set_state <file> <service>: the state FAKE_CONTAINER_STATE gives the service, if any
+set_state() {
+    local override
+    override="$(listed_value "$2" "${FAKE_CONTAINER_STATE:-}")" || return 0
+    sed -i -e "s/^state=.*/state=${override%%:*}/" -e "s/^exit=.*/exit=${override#*:}/" "$1"
+}
+
+listed() { [[ ",${2}," == *",$1,"* ]]; }
+
+# the value given for a service in a comma-separated <service>=<value> list
+listed_value() {
+    local entry
+    IFS=',' read -ra entries <<< "$2"
+    for entry in "${entries[@]}"; do
+        [[ "${entry%%=*}" == "$1" ]] && { printf '%s' "${entry#*=}"; return 0; }
+    done
+    return 1
+}
+
+tag_key() { printf '%s' "$1" | tr '/:@' '___'; }
+
+# store_image <hex id> <reference> <revision> <identity> <digests>: an image, tagged with the reference
+store_image() {
+    printf 'ref=%s\nrevision=%s\nidentity=%s\ndigests=%s\n' "$2" "$3" "$4" "$5" > "${images}/$1"
+    [[ -z "$2" ]] || printf '%s' "$1" > "${tags}/$(tag_key "$2")"
+}
+
+image_field() { sed -n "s/^$2=//p" "${images}/$1"; }
+
+# the hex ID of an image named by reference or ID
+image_hex() {
+    local ref="${1#sha256:}"
+    if [[ -f "${images}/${ref}" ]]; then
+        printf '%s' "${ref}"
+    elif [[ -f "${tags}/$(tag_key "$1")" ]]; then
+        cat "${tags}/$(tag_key "$1")"
+    else
+        return 1
+    fi
+}
+
+# pull <reference>: a published image. a zrok2 image is a release, built from another commit; any image carries a
+# registry digest.
+pull() {
+    local ref="$1" repo identity="" revision=""
+    image_hex "${ref}" >/dev/null && return 0
+    repo="${ref%:*}"
+    if [[ "${ref}" == *zrok2* ]]; then
+        identity="v2.0.12 [0a1b2c3]"
+        revision="0a1b2c3d4e5f60718293a4b5c6d7e8f901234567"
+    fi
+    store_image "$(fake_digest "pulled ${ref}")" "${ref}" "${revision}" "${identity}" \
+        "${repo}@sha256:$(fake_digest "digest ${ref}")"
+    printf '%s\n' "${ref}" >> "${FAKE_STATE}/pulled"
+    echo " ${ref} Pulled"
+}
+
+build() {
+    local file="" tag="" revision="" version="" hash="" context="" n identity hex
+    while (( $# )); do
+        case "$1" in
+            --file|-f) file="$2"; shift 2 ;;
+            --tag|-t)  tag="$2"; shift 2 ;;
+            --label)
+                [[ "$2" == org.opencontainers.image.revision=* ]] && revision="${2#*=}"
+                shift 2 ;;
+            --build-arg)
+                case "$2" in
+                    ZROK2_VERSION=*) version="${2#*=}" ;;
+                    ZROK2_HASH=*)    hash="${2#*=}" ;;
+                esac
+                shift 2 ;;
+            -*) unexpected build "$@" ;;
+            *)  context="$1"; shift ;;
+        esac
+    done
+    [[ -n "${context}" && -f "${file}" ]] || unexpected build "file '${file}' context '${context}'"
+    n="$(fake_next build)"
+    (cd "${context}" && find . \( -type f -o -type l \) | sed 's|^\./||' | sort) > "${FAKE_STATE}/build-context-${n}"
+    echo "#1 [internal] load build definition from $(basename "${file}")"
+    fake_leak
+    fake_command_line
+    if fake_fails build; then
+        echo "ERROR: failed to solve: process \"/bin/sh -c npm ci --ignore-scripts\" did not complete successfully" >&2
+        return 1
+    fi
+    identity="v2.0.x [developer build]"
+    [[ -z "${version}" ]] || identity="${version} [${hash}]"
+    fake_fails no-revision-label && revision=""
+    hex="$(fake_digest "built ${identity} ${revision} $(cat "${FAKE_STATE}/build-context-${n}")")"
+    fake_fails build-untagged && tag=""
+    store_image "${hex}" "${tag}" "${revision}" "${identity}" ""
+    echo "#9 naming to ${tag} done"
+}
+
+# ---- compose ----------------------------------------------------------------
+
+compose_files=()
+compose_profiles=()
+
+# the merged value of a service's key in the compose files given, the last file's winning
+model() {
+    local files="${compose_files[*]##*/}"
+    awk -F'\t' -v files="${files}" -v svc="$1" -v key="$2" '
+        BEGIN { n = split(files, f, " "); for (i = 1; i <= n; i++) rank[f[i]] = i }
+        rank[$1] && $2 == svc && $3 == key && rank[$1] >= best { best = rank[$1]; value = $4 }
+        END { printf "%s", value }' "${FAKE_STATE}/compose-model"
+}
+
+model_services() {
+    local files="${compose_files[*]##*/}"
+    awk -F'\t' -v files="${files}" '
+        BEGIN { n = split(files, f, " "); for (i = 1; i <= n; i++) rank[f[i]] = i }
+        rank[$1] && !seen[$2]++ { print $2 }' "${FAKE_STATE}/compose-model"
+}
+
+# whether a service is active: it has no profiles, or one of them is enabled
+active() {
+    local profiles p
+    profiles="$(model "$1" profiles)"
+    [[ -z "${profiles}" ]] && return 0
+    for p in ${profiles//,/ }; do
+        [[ " ${compose_profiles[*]} " == *" ${p} "* ]] && return 0
+    done
+    return 1
+}
+
+# interpolate <template>: compose's interpolation, from the environment first and then the .env
+interpolate() {
+    local text="$1" out="" expr name op arg value
+    while [[ "${text}" =~ \$\{([A-Za-z_][A-Za-z0-9_]*)(:[-?])?([^}]*)\} ]]; do
+        expr="${BASH_REMATCH[0]}"
+        name="${BASH_REMATCH[1]}"
+        op="${BASH_REMATCH[2]}"
+        arg="${BASH_REMATCH[3]}"
+        out+="${text%%"${expr}"*}"
+        text="${text#*"${expr}"}"
+        if [[ -n "${!name:-}" ]]; then
+            value="${!name}"
+        else
+            value="$(fake_env_value "${env_file}" "${name}")"
+        fi
+        if [[ -z "${value}" ]]; then
+            case "${op}" in
+                :-) value="${arg}" ;;
+                :?)
+                    echo "error while interpolating services: required variable ${name} is missing a value: ${arg}" >&2
+                    return 1 ;;
+            esac
+        fi
+        out+="${value}"
+    done
+    printf '%s' "${out}${text}"
+}
+
+# every service's image interpolates, or compose refuses the project, whatever the command
+check_project() {
+    local svc
+    while read -r svc; do
+        [[ -n "${svc}" ]] || continue
+        interpolate "$(model "${svc}" image)" >/dev/null || exit 1
+    done <<< "$(model_services)"
+}
+
+# create <name> <service> <reference> <oneoff>: a container of the image the reference names now
+create() {
+    local name="$1" svc="$2" ref="$3" hex state=running
+    if override="$(listed_value "${svc}" "${FAKE_CONTAINER_IMAGE:-}")"; then
+        ref="${override}"
+        pull "${ref}" >/dev/null
+    fi
+    hex="$(image_hex "${ref}")" || { echo "Error response from daemon: No such image: ${ref}" >&2; return 1; }
+    listed "${svc}" "${FAKE_STALE:-}" && hex="$(fake_digest "an earlier image named ${ref}")"
+    [[ "${svc}" == *-init || "$4" == 1 ]] && state=exited
+    printf 'id=%s\nproject=%s\nservice=%s\nref=%s\nimage=sha256:%s\nstate=%s\nexit=0\noneoff=%s\n' \
+        "$(fake_digest "container ${name} $(fake_next container)")" "${project}" "${svc}" "${ref}" "${hex}" "${state}" "$4" \
+        > "${containers}/${name}"
+    (( $4 )) || set_state "${containers}/${name}" "${svc}"
+    if [[ "${svc}" == zrok2-controller && -f "${images}/${hex}" ]]; then
+        image_field "${hex}" identity > "${FAKE_STATE}/controller-version"
+    fi
+}
+
+compose_up() {
+    local svc ref build_context with_build=0 a
+    for a in "$@"; do
+        [[ "${a}" == --build ]] && with_build=1
+    done
+    for k in ZROK2_ADMIN_TOKEN ZITI_PWD ZROK2_DB_PASSWORD ZROK2_INFLUX_TOKEN ZROK2_INFLUX_PASSWORD; do
+        v="$(fake_env_value "${env_file}" "${k}")"
+        fake_consume "compose-up:${k}" "${v}"
+        fake_service_log "${v}"
+    done
+    fake_command_line
+    if fake_fails untag-before-up; then
+        rm -f "${tags}"/localhost_zrok2-candidate_*
+    fi
+    mapfile -t services <<< "$(model_services)"
+    # compose pulls what a service lacks first, then builds, then creates every container by image name
+    for svc in "${services[@]}"; do
+        active "${svc}" || continue
+        build_context="$(model "${svc}" build_context)"
+        (( with_build )) && [[ -n "${build_context}" ]] && continue
+        ref="$(interpolate "$(model "${svc}" image)")"
+        image_hex "${ref}" >/dev/null && continue
+        if [[ "$(model "${svc}" pull_policy)" == never ]]; then
+            echo "Error response from daemon: No such image: ${ref}" >&2
+            exit 1
+        fi
+        pull "${ref}"
+    done
+    for svc in "${services[@]}"; do
+        active "${svc}" || continue
+        build_context="$(model "${svc}" build_context)"
+        (( with_build )) && [[ -n "${build_context}" ]] || continue
+        ref="$(interpolate "$(model "${svc}" image)")"
+        build --file "${compose_dir}/${build_context}/$(model "${svc}" build_dockerfile)" --tag "${ref}" \
+            "${compose_dir}/${build_context}"
+    done
+    printf 'project=%s\n' "${project}" > "${networks}/${project}_zrok2"
+    for v in ziti-ctrl-data ziti-router-data zrok2-config pg-data rabbitmq-data influx-data; do
+        printf 'project=%s\n' "${project}" > "${volumes}/${project}_${v}"
+    done
+    if fake_fails compose-up; then
+        echo "dependency failed to start: container zrok2-instance-zrok2-init-1 exited (1)" >&2
+        exit 1
+    fi
+    for svc in "${services[@]}"; do
+        active "${svc}" || continue
+        listed "${svc}" "${FAKE_NO_CONTAINER:-}" && continue
+        create "zrok2-instance-${svc}-1" "${svc}" "$(interpolate "$(model "${svc}" image)")" 0
+    done
+    echo " Container zrok2-instance-zrok2-controller-1  Healthy"
+}
+
+run_canary() {
+    # compose interpolates from the caller's environment first, then from .env
+    local line k v tmpl vars=() status=0
+    while IFS= read -r line; do
+        k="${line%%=*}"
+        v="${line#*=}"
+        [[ -v "${k}" ]] || export "${k}=${v}"
+    done <<< "$(grep -E '^[A-Za-z_][A-Za-z0-9_]*=' "${env_file}")"
+    while IFS= read -r line; do
+        k="${line%%=*}"
+        tmpl="${line#*=}"
+        set +o nounset
+        v="$(eval "printf '%s' \"${tmpl}\"")"
+        set -o nounset
+        vars+=("${k}=${v}")
+    done < "${FAKE_STATE}/canary.env"
+    env -i PATH="${PATH}" FAKE_STATE="${FAKE_STATE}" FAKE_STDOUT="${FAKE_STDOUT}" \
+        FAKE_MASKED="${FAKE_MASKED:-}" FAKE_FAIL="${FAKE_FAIL:-}" FAKE_ETC="${FAKE_ETC:-}" \
+        "${vars[@]}" bash -c "$(<"${FAKE_STATE}/canary.sh")" || status=$?
+    return "${status}"
+}
+
+compose_run() {
+    local name="" rm=0 ref
+    while (( $# )); do
+        case "$1" in
+            --rm)   rm=1; shift ;;
+            --name) name="$2"; shift 2 ;;
+            canary) shift; break ;;
+            *)      unexpected compose run "$@" ;;
+        esac
+    done
+    (( $# == 0 )) || unexpected compose run "$@"
+    [[ -n "${FAKE_RUN_RM:-}" ]] && rm=1
+    ref="$(interpolate "$(model canary image)")"
+    if ! image_hex "${ref}" >/dev/null && [[ "$(model canary pull_policy)" == never ]]; then
+        echo "Error response from daemon: No such image: ${ref}" >&2
+        exit 1
+    fi
+    pull "${ref}" >/dev/null
+    [[ -n "${name}" ]] || name="zrok2-instance-canary-run-$(fake_next run)"
+    if [[ -e "${containers}/${name}" ]]; then
+        echo "Error response from daemon: Conflict. The container name \"/${name}\" is already in use by container \"$(container_field "${containers}/${name}" id)\"." >&2
+        exit 1
+    fi
+    create "${name}" canary "${ref}" 1
+    status=0
+    run_canary || status=$?
+    sed -i "s/^exit=.*/exit=${status}/" "${containers}/${name}"
+    set_state "${containers}/${name}" canary
+    (( ! rm )) || rm -f "${containers}/${name}"
+    exit "${status}"
+}
+
+# ---- the scenarios ----------------------------------------------------------
+
+# fake_broker <rabbitmqctl arguments...>: the broker's side of the frontend's subscription
+fake_broker() {
+    local user pid
+    fake_world
+    case "$1" in
+        add_user)
+            fake_consume broker-user-password "$3"
+            printf '%s' "$3" > "${W}/broker-password"
+            echo "Adding user \"$2\" ..." ;;
+        set_permissions)
+            if fake_fails frontend-restarts && [[ -e "${W}/was-cleared" ]]; then
+                fake_frontend_restart
+            fi
+            : > "${W}/permitted" ;;
+        clear_permissions)
+            rm -f "${W}/permitted"
+            : > "${W}/was-cleared" ;;
+        close_connection)
+            if [[ "$2" == "<rabbit@broker.9.0>" ]] && ! fake_fails broker-close-ignored; then
+                rm -f "${W}/subscribed"
+                fake_frontend_log "consume error: message channel closed"
+                fake_frontend_tick
+            fi ;;
+        -q)
+            fake_frontend_tick
+            user="$(cat "${W}/frontend-user")"
+            case "$2 ${3:-} ${4:-}" in
+                "list_queues name consumers")
+                    printf 'events\t0\n'
+                    if [[ -e "${W}/subscribed" ]]; then
+                        printf 'frontend-%s-0f8e9d1c-2b3a-4c5d-8e7f-a1b2c3d4e5f6\t1\n' "${FAKE_FRONTEND_TOKEN}"
+                    fi
+                    ;;
+                "list_connections user "|"list_connections user pid")
+                    pid=""
+                    [[ "${4:-}" == pid ]] && pid=$'\t<rabbit@broker.1.0>'
+                    printf 'guest%s\nguest%s\n' "${pid}" "${pid}"
+                    if [[ -e "${W}/subscribed" && "${user}" != guest ]]; then
+                        [[ "${4:-}" == pid ]] && pid=$'\t<rabbit@broker.9.0>'
+                        printf '%s%s\n' "${user}" "${pid}"
+                    fi ;;
+                *)
+                    unexpected compose exec rabbitmq rabbitmqctl "$@" ;;
+            esac ;;
+    esac
+    return 0
+}
+
+# fake_influx_xfer <query>: a share's transfers, as 'influx query --raw' prints them: annotated CSV, CRLF line ends
+fake_influx_xfer() {
+    local re='r[.]share == "([a-z0-9]+)"' token="" f bytes env acct backend frontend
+    fake_world
+    [[ "$1" =~ ${re} ]] && token="${BASH_REMATCH[1]}"
+    printf '#group,false,false,true,true,true,true,false\r\n#datatype,string,long,string,string,string,string,long\r\n'
+    printf '#default,_result,,,,,,\r\n,result,table,acctId,envId,namespace,share,_value\r\n'
+    if fake_fails metrics-unrelated; then
+        printf ',,0,1,1,backend,canaryshr,9999999\r\n,,1,1,1,frontend,canaryshr,9999999\r\n\r\n'
+        return 0
+    fi
+    f="${W}/shares/${token}"
+    [[ -n "${token}" && -f "${W}/xfer/${token}" && -f "${f}" ]] || { printf '\r\n'; return 0; }
+    bytes="$(awk '{ n += $1 } END { print n }' "${W}/xfer/${token}")"
+    env="$(fake_field "${f}" env)"
+    acct="$(fake_field "${f}" acct)"
+    backend=$(( bytes + bytes / 20 ))
+    frontend=$(( bytes + bytes / 10 ))
+    fake_fails metrics-thin && backend=100 frontend=120
+    fake_fails metrics-misattributed && env=$(( env + 1 ))
+    printf ',,0,%s,%s,backend,%s,%s\r\n' "${acct}" "${env}" "${token}" "${backend}"
+    printf ',,1,%s,%s,frontend,%s,%s\r\n\r\n' "${acct}" "$(fake_field "${f}" env)" "${token}" "${frontend}"
+}
+
+# ---- commands ---------------------------------------------------------------
+
+case "${1:-}" in
+    build)
+        shift
+        build "$@"
+        exit ;;
+    image)
+        [[ "${2:-}" == inspect && "${3:-}" == --format ]] || unexpected "$@"
+        format="$4"
+        hex="$(image_hex "${5:-}")" || { echo "Error response from daemon: No such image: ${5:-}" >&2; exit 1; }
+        if [[ "${format}" == *RepoDigests* ]]; then
+            image_field "${hex}" digests
+        elif [[ "${format}" == *'{{.Id}}'* ]]; then
+            id="sha256:${hex}"
+            fake_fails no-image-id && id=""
+            printf '%s|%s\n' "${id}" "$(image_field "${hex}" revision)"
+        else
+            unexpected "$@"
+        fi
+        exit 0 ;;
+    inspect)
+        shift
+        [[ "${1:-}" == --type && "${2:-}" == container ]] && shift 2
+        [[ "${1:-}" == --format ]] || unexpected inspect "$@"
+        format="$2"
+        shift 2
+        if [[ "${format}" == *State.StartedAt* ]]; then
+            f="$(container_file "${1:-}")" || { echo "Error: No such container: ${1:-}" >&2; exit 1; }
+            gen=0
+            [[ "$(container_field "${f}" service)" == zrok2-frontend && -f "${FAKE_STATE}/counter-frontend-generation" ]] \
+                && gen="$(cat "${FAKE_STATE}/counter-frontend-generation")"
+            printf '%s|%s|2026-01-01T00:00:%02dZ\n' "$(container_field "${f}" id)" "$(( 4000 + gen ))" "${gen}"
+            exit 0
+        fi
+        if [[ "${format}" == *com.docker.compose.oneoff* ]]; then
+            for c in "$@"; do
+                f="$(container_file "${c}")" || { echo "Error: No such container: ${c}" >&2; exit 1; }
+                oneoff=False
+                [[ "$(container_field "${f}" oneoff)" == 1 ]] && oneoff=True
+                printf '%s|/%s|%s|%s|%s|%s|%s|%s|%s\n' "$(container_field "${f}" id)" "$(basename "${f}")" \
+                    "$(container_field "${f}" project)" "$(container_field "${f}" service)" "${oneoff}" \
+                    "$(container_field "${f}" ref)" "$(container_field "${f}" image)" "$(container_field "${f}" state)" \
+                    "$(container_field "${f}" exit)"
+            done
+            exit 0
+        fi
+        printf '/zrok2-instance-%s-1 status=exited exit=1 health={"Status":"unhealthy","Log":[{"Output":"%s"}]}\n' \
+            zrok2-init "probe printed Token: SYNTHSECRET-session-probe" ziti-router "probe ok"
+        exit 0 ;;
+    rm)
+        shift
+        [[ "${1:-}" == -f ]] && shift
+        for c in "$@"; do
+            f="$(container_file "${c}")" || { echo "Error response from daemon: No such container: ${c}" >&2; exit 1; }
+            rm -f "${f}"
+        done
+        exit 0 ;;
+    ps|network|volume)
+        # the containers, networks or volumes of a compose project, by its label
+        kind="$1"
+        shift
+        case "${kind} $*" in
+            "ps -a -q --filter label=com.docker.compose.project="*) dir="${containers}" ;;
+            "network ls -q --filter label=com.docker.compose.project="*) dir="${networks}" ;;
+            "volume ls -q --filter label=com.docker.compose.project="*) dir="${volumes}" ;;
+            *) unexpected "${kind}" "$@" ;;
+        esac
+        if fake_fails docker-ls; then
+            echo "Cannot connect to the Docker daemon at unix:///var/run/docker.sock. Is the docker daemon running?" >&2
+            exit 1
+        fi
+        want="${*: -1}"
+        want="${want#label=com.docker.compose.project=}"
+        for f in "${dir}"/*; do
+            [[ -f "${f}" && "$(container_field "${f}" project)" == "${want}" ]] || continue
+            if [[ "${kind}" == ps ]]; then container_field "${f}" id; else basename "${f}"; fi
+        done
+        exit 0 ;;
+    compose)
+        shift ;;
+    *)
+        unexpected "$@" ;;
+esac
+
+while (( $# )); do
+    case "$1" in
+        -f)        compose_files+=("$2"); shift 2 ;;
+        --profile) compose_profiles+=("$2"); shift 2 ;;
+        *)         break ;;
+    esac
+done
+if (( ${#compose_files[@]} == 0 )); then
+    IFS=':' read -ra compose_files <<< "${COMPOSE_FILE:-compose.yml}"
+    for i in "${!compose_files[@]}"; do
+        [[ "${compose_files[i]}" == /* ]] || compose_files[i]="${PWD}/${compose_files[i]}"
+    done
+fi
+compose_dir="$(dirname "${compose_files[0]}")"
+env_file="${compose_dir}/.env"
+project="${COMPOSE_PROJECT_NAME:-$(basename "${compose_dir}")}"
+
+# the project's containers, one-off ones only or service ones only
+project_containers() {
+    local f
+    for f in "${containers}"/*; do
+        [[ -f "${f}" && "$(container_field "${f}" project)" == "${project}" ]] || continue
+        [[ "$(container_field "${f}" oneoff)" == "$1" ]] && printf '%s\n' "${f}"
+    done
+    return 0
+}
+check_project
+
+cmd="${1:-}"
+shift || true
+case "${cmd}" in
+    down)
+        if fake_fails down; then
+            echo "Error response from daemon: error while removing network: network ${project}_zrok2 has active endpoints" >&2
+            exit 1
+        fi
+        project_containers 0 | xargs -r rm -f
+        rm -f "${networks}/${project}"_*
+        if [[ " $* " == *" -v "* ]]; then
+            for f in "${volumes}/${project}"_*; do
+                [[ -f "${f}" ]] || continue
+                fake_fails down-keeps-volume && [[ "${f}" == *_pg-data ]] && continue
+                rm -f "${f}"
+            done
+        fi
+        exit 0 ;;
+    restart)
+        fake_command_line
+        [[ " $* " == *" zrok2-frontend "* ]] && fake_frontend_restart
+        exit 0 ;;
+    cp)
+        # the zrok2 the controller's container runs: the fake, reporting the identity of that container's image
+        [[ "${1:-}" == zrok2-controller:/usr/local/bin/zrok2 && -n "${2:-}" ]] || unexpected compose cp "$@"
+        f="${containers}/${project}-zrok2-controller-1"
+        [[ -f "${f}" ]] || { echo "service \"zrok2-controller\" is not running" >&2; exit 1; }
+        hex="$(container_field "${f}" image)"
+        printf '#!/usr/bin/env bash\nFAKE_ZROK2_IDENTITY=%q exec %q "$@"\n' "$(image_field "${hex#sha256:}" identity)" \
+            "$(dirname "$(readlink -f "$0")")/zrok2" > "$2"
+        exit 0 ;;
+    logs)
+        if [[ " $* " == *" --no-log-prefix zrok2-frontend "* ]]; then
+            fake_world
+            fake_frontend_tick
+            fake_reconcile
+            cat "${W}/frontend.log"
+            exit 0
+        fi
+        mapfile -t secrets <<< "$(fake_service_secrets)"
+        { fake_leak "${secrets[@]}"; fake_command_line; } | sed 's/^/zrok2-init-1  | /'
+        echo "zrok2-controller-1  | [INFO] controller started"
+        exit 0 ;;
+    up)
+        compose_up "$@"
+        exit 0 ;;
+    run)
+        compose_run "$@" ;;
+    ps)
+        if [[ "$*" == *-q* ]]; then
+            want="${*: -1}"
+            [[ "${want}" == -* ]] && want=""
+            project_containers 0 | while read -r f; do
+                if [[ -z "${want}" || "$(container_field "${f}" service)" == "${want}" ]]; then
+                    container_field "${f}" id
+                fi
+            done
+        else
+            printf 'zrok2-init state=exited health= exit=1\nzrok2-controller state=running health=healthy exit=0\n'
+        fi
+        exit 0 ;;
+    exec)
+        [[ "${1:-}" == "-T" ]] && shift
+        svc="${1:-}"
+        shift || true
+        case "${svc} ${1:-}" in
+            "ziti-controller ziti"|"ziti-router ziti")
+                if fake_fails agent-stats; then
+                    echo "error: unable to reach the agent" >&2
+                    exit 1
+                fi
+                echo "stats ok"
+                fake_command_line
+                exit 0 ;;
+            "ziti-controller sh")
+                echo "events section inserted"
+                fake_command_line
+                exit 0 ;;
+            "ziti-controller wc")
+                echo "0 /ziti-controller/fabric-usage.json"
+                exit 0 ;;
+            "zrok2-controller curl")
+                exit 0 ;;
+            "zrok2-controller sh")
+                # the scenarios' change of the frontend's configuration: the broker user, with its password on
+                # standard input, and the reconciliation interval
+                fake_world
+                password="$(cat)"
+                fake_consume frontend-config:broker-password "${password}"
+                if fake_fails frontend-config; then
+                    echo "sed: can't create temp file '/var/lib/zrok2/config/sedXXXX': Permission denied" >&2
+                    exit 1
+                fi
+                printf '%s' "${@: -2:1}" > "${W}/configured-user"
+                echo "${FAKE_FRONTEND_TOKEN}"
+                exit 0 ;;
+            "postgresql psql")
+                if [[ "$(container_field "${containers}/${project}-postgresql-1" state 2>/dev/null)" != running ]]; then
+                    echo "service \"postgresql\" is not running" >&2
+                    exit 1
+                fi
+                fake_inventory
+                exit ;;
+            "influxdb influx")
+                token="" query="${3:-}"
+                while (( $# )); do
+                    [[ "$1" == "--token" ]] && token="$2"
+                    shift
+                done
+                fake_consume influx-query "${token}"
+                if [[ "${query}" == *'r._measurement == "xfer"'* ]]; then
+                    fake_influx_xfer "${query}"
+                    exit 0
+                fi
+                fake_fails metrics || printf ',result,table,_value\n,_result,0,12\n'
+                exit 0 ;;
+            "rabbitmq rabbitmqctl")
+                case "${2:-}" in
+                    -q|add_user|set_permissions|clear_permissions|close_connection)
+                        shift
+                        fake_broker "$@"
+                        exit ;;
+                esac
+                mapfile -t secrets <<< "$(fake_service_secrets)"
+                printf 'Timeout: 60.0 seconds ...\nevents\t0\n'
+                fake_leak "${secrets[@]}"
+                fake_command_line
+                exit 0 ;;
+        esac ;;
+esac
+unexpected compose "${cmd}" "$@"

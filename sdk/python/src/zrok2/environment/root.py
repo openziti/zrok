@@ -20,7 +20,9 @@ class Metadata:
 @dataclass
 class Config:
     ApiEndpoint: str = ""
+    # a v1 setting, read for compatibility only. v2 shares select namespaces, not frontends; see DefaultNamespace.
     DefaultFrontend: str = ""
+    DefaultNamespace: str = ""
 
 
 @dataclass
@@ -32,6 +34,11 @@ class Environment:
 
 class ApiEndpoint(NamedTuple):
     endpoint: str
+    frm: str
+
+
+class DefaultNamespace(NamedTuple):
+    namespace: str
     frm: str
 
 
@@ -85,6 +92,24 @@ class Root:
             frm = "env"
 
         return ApiEndpoint(apiEndpoint.rstrip("/"), frm)
+
+    def DefaultNamespace(self) -> DefaultNamespace:
+        """The name selection a public share uses when none is given, as the zrok2 CLI resolves it: 'public',
+        overridden by the configuration's default_namespace, overridden in turn by ZROK2_DEFAULT_NAMESPACE. The value
+        has the form '<namespaceToken>[:<name>]'; model.ParseNameSelection converts it."""
+        namespace = "public"
+        frm = "binary"
+
+        if self.cfg is not None and self.cfg.DefaultNamespace != "":
+            namespace = self.cfg.DefaultNamespace
+            frm = "config"
+
+        env = os.getenv("ZROK2_DEFAULT_NAMESPACE", "")
+        if env:
+            namespace = env
+            frm = "ZROK2_DEFAULT_NAMESPACE"
+
+        return DefaultNamespace(namespace, frm)
 
     def IsEnabled(self) -> bool:
         return self.env != Environment()
@@ -196,10 +221,11 @@ def __loadConfig() -> Config:
             data = json.load(f)
             return Config(
                 ApiEndpoint=data.get("api_endpoint", ""),
-                DefaultFrontend=data.get("default_frontend", "")
+                DefaultFrontend=data.get("default_frontend", ""),
+                DefaultNamespace=data.get("default_namespace", ""),
             )
     except (FileNotFoundError, json.JSONDecodeError):
-        return Config(ApiEndpoint="", DefaultFrontend="")
+        return Config()
 
 
 def isEnabled() -> bool:

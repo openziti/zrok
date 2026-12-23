@@ -1,0 +1,7 @@
+#!/usr/bin/env bash
+# stands in for npm in the deployment script tests
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "npm $*"
+fake_command_line

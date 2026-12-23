@@ -1,6 +1,7 @@
 import {describe, it, expect, beforeEach, afterEach, vi} from "vitest";
-import {Root, Metadata, Environment, Config, ApiEndpoint, defaultRoot, loadRoot} from "../src/zrok/environment";
-import {mockRoot, disabledRoot, tmpZrokDir} from "./fixtures";
+import {Environment, Config, defaultRoot, loadRoot, assertRoot, rootExists} from "../src/zrok/environment";
+import {mockRoot, disabledRoot, isolatedRootDir, resetIsolatedRoot} from "./fixtures";
+import {isolatedHome} from "./isolatedHome";
 import * as fs from "node:fs";
 import * as path from "node:path";
 
@@ -115,29 +116,6 @@ describe("Root", () => {
         });
     });
 
-    describe("setEnvironment", () => {
-        it("should write environment to disk", () => {
-            let tmp = tmpZrokDir();
-            try {
-                let root = disabledRoot();
-                root.metadata.rootPath = tmp.dir;
-
-                // override paths to use temp dir
-                let envFile = path.join(tmp.dir, "environment.json");
-                let env = new Environment("token-123", "zid-456", "https://api.zrok.io");
-
-                // we need to mock the file paths - use the actual setEnvironment with patched paths
-                // since setEnvironment uses the paths module, we test via the Root directly
-                root.setEnvironment(env);
-
-                expect(root.environment).toEqual(env);
-                expect(root.isEnabled()).toBe(true);
-            } finally {
-                tmp.cleanup();
-            }
-        });
-    });
-
     describe("deleteEnvironment", () => {
         it("should clear environment", () => {
             let root = mockRoot();
@@ -155,5 +133,96 @@ describe("defaultRoot", () => {
         expect(root.metadata.v).toBe("v0.4");
         expect(root.environment).toBeUndefined();
         expect(root.isEnabled()).toBe(false);
+    });
+});
+
+// these tests read and write the sdk's real environment files. each test file has its
+// own disposable home (test/isolatedHome.ts); the tests below run in order because
+// they share that home's .zrok2 directory.
+describe("environment files", {concurrent: false}, () => {
+    beforeEach(() => resetIsolatedRoot());
+    afterEach(() => resetIsolatedRoot());
+
+    const read = (...parts: string[]): string => fs.readFileSync(path.join(isolatedRootDir(), ...parts), "utf8");
+    const write = (content: string, ...parts: string[]): void => {
+        let f = path.join(isolatedRootDir(), ...parts);
+        fs.mkdirSync(path.dirname(f), {recursive: true});
+        fs.writeFileSync(f, content);
+    };
+    const exists = (...parts: string[]): boolean => fs.existsSync(path.join(isolatedRootDir(), ...parts));
+
+    it("should resolve the sdk root inside the disposable home", async () => {
+        let realHome = (await vi.importActual<typeof import("node:os")>("node:os")).homedir();
+        let home = isolatedHome();
+        expect(isolatedRootDir()).toBe(path.join(home, ".zrok2"));
+        expect(home).not.toBe(realHome);
+        expect(isolatedRootDir()).not.toBe(path.join(realHome, ".zrok2"));
+    });
+
+    it("setEnvironment should write environment.json", () => {
+        let root = disabledRoot();
+        let env = new Environment("token-123", "zid-456", "https://api.zrok.io");
+        expect(exists()).toBe(false);
+
+        root.setEnvironment(env);
+
+        expect(root.environment).toEqual(env);
+        expect(root.isEnabled()).toBe(true);
+        expect(JSON.parse(read("environment.json"))).toEqual({
+            zrok_token: "token-123",
+            ziti_identity: "zid-456",
+            api_endpoint: "https://api.zrok.io",
+        });
+    });
+
+    it("saveZitiIdentityNamed should write the identity where zitiIdentityName points", () => {
+        let root = disabledRoot();
+        root.saveZitiIdentityNamed("environment", '{"id":"identity-cfg"}');
+
+        let idf = root.zitiIdentityName("environment");
+        expect(idf).toBe(path.join(isolatedRootDir(), "identities", "environment.json"));
+        expect(fs.readFileSync(idf, "utf8")).toBe('{"id":"identity-cfg"}');
+    });
+
+    it("loadRoot should read metadata, config and environment from disk", () => {
+        expect(rootExists()).toBe(false);
+        expect(loadRoot().isEnabled()).toBe(false);
+
+        write(JSON.stringify({v: "v0.4"}), "metadata.json");
+        write(JSON.stringify({api_endpoint: "https://config.zrok.io", default_frontend: "public"}), "config.json");
+        disabledRoot().setEnvironment(new Environment("token-123", "zid-456", "https://api.zrok.io"));
+
+        expect(rootExists()).toBe(true);
+        expect(assertRoot()).toBe(true);
+        let root = loadRoot();
+        expect(root.metadata.v).toBe("v0.4");
+        expect(root.config).toEqual(new Config("https://config.zrok.io", "public"));
+        expect(root.environment).toEqual(new Environment("token-123", "zid-456", "https://api.zrok.io"));
+        expect(root.isEnabled()).toBe(true);
+    });
+
+    it("deleteEnvironment should remove only the environment and its identity", () => {
+        let metadata = JSON.stringify({v: "v0.4"});
+        let config = JSON.stringify({api_endpoint: "https://config.zrok.io"});
+        let other = '{"id":"other-identity"}';
+        write(metadata, "metadata.json");
+        write(config, "config.json");
+        write(other, "identities", "other.json");
+
+        let root = disabledRoot();
+        root.setEnvironment(new Environment("token-123", "zid-456", "https://api.zrok.io"));
+        root.saveZitiIdentityNamed(root.environmentIdentityName(), '{"id":"identity-cfg"}');
+        expect(exists("environment.json")).toBe(true);
+        expect(exists("identities", "environment.json")).toBe(true);
+
+        root.deleteEnvironment();
+
+        expect(root.isEnabled()).toBe(false);
+        expect(exists("environment.json")).toBe(false);
+        expect(exists("identities", "environment.json")).toBe(false);
+        expect(read("metadata.json")).toBe(metadata);
+        expect(read("config.json")).toBe(config);
+        expect(read("identities", "other.json")).toBe(other);
+        expect(loadRoot().isEnabled()).toBe(false);
     });
 });

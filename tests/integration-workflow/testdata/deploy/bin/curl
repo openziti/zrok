@@ -1,0 +1,103 @@
+#!/usr/bin/env bash
+# stands in for curl in the deployment script tests; it connects to nothing. the named share is reachable once the
+# share has started and said so, as through the real frontend; FAKE_FAIL 'named-share' makes it unreachable. the
+# controller reports the version of the binary it runs (fake_controller_version).
+#
+# the scenarios' requests for '/payload' are answered from the fake world (fakelib.bash): through a private access on a
+# loopback port, or through the dynamic frontend, for a host pinned to it with --resolve, which serves what its own map
+# says. a host it has not mapped answers its not-found naming the host; one mapped to a share that is gone, naming the
+# share. each payload delivered counts as usage of its share. the body goes to --output, and --write-out prints the
+# status, 000 when nothing answered.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+url=""
+for a in "$@"; do
+    [[ "${a}" == http://* || "${a}" == https://* ]] && url="${a}"
+done
+fake_record "curl ${url}"
+
+# serve <status> <file|-text>: writes the body to --output and the status for --write-out
+serve() {
+    if [[ "$2" == -* ]]; then printf '%s' "${2#-}" > "${output}"; else cat "$2" > "${output}"; fi
+    printf '%s' "$1"
+}
+
+# deliver <token>: the share's payload, counted as its usage, unless the share is gone
+deliver() {
+    local f="${W}/shares/$1" bytes
+    if [[ "$(fake_field "${f}" state 2>/dev/null)" != live ]]; then
+        serve 404 "-<html>share <code>$1</code> not found!</html>"
+        return
+    fi
+    bytes="$(wc -c < "$(fake_field "${f}" dir)/payload")"
+    printf '%s\n' "${bytes}" >> "${W}/xfer/$1"
+    serve 200 "$(fake_field "${f}" dir)/payload"
+}
+
+if [[ "${url}" == */payload ]]; then
+    fake_world
+    output="" resolve=""
+    while (( $# )); do
+        case "$1" in
+            --output)    output="$2"; shift 2 ;;
+            --resolve)   resolve="$2"; shift 2 ;;
+            --max-time|--write-out) shift 2 ;;
+            --silent)    shift ;;
+            *)           shift ;;
+        esac
+    done
+    [[ -n "${output}" ]] || { echo "fake curl: no --output" >&2; exit 99; }
+    hostport="${url#http://}"
+    hostport="${hostport%%/*}"
+    if [[ -z "${resolve}" ]]; then
+        # a private access, on its loopback port
+        port="${hostport#127.0.0.1:}"
+        if [[ ! -f "${W}/accesses/${port}" ]]; then
+            printf '000'
+            exit 7
+        fi
+        token="$(fake_field "${W}/accesses/${port}" token)"
+        if fake_fails private-corrupt; then
+            serve 200 "-not the payload"
+            exit 0
+        fi
+        deliver "${token}"
+        exit 0
+    fi
+    [[ "${resolve}" == "${hostport}:127.0.0.1" ]] || { echo "fake curl: '${resolve}' does not pin '${hostport}'" >&2; exit 99; }
+    host="${hostport%:*}"
+    if [[ ! -f "${W}/fe/${host}" ]]; then
+        serve 404 "-<html>'${hostport}' not found!</html>"
+        exit 0
+    fi
+    token="$(cat "${W}/fe/${host}")"
+    if fake_fails named-misrouted && [[ "${host}" == scenario-*-named.* ]]; then
+        for f in "${W}"/shares/*; do
+            if [[ "$(basename "${f}")" != "${token}" && "$(fake_field "${f}" state)" == live && "$(fake_field "${f}" mode)" == public ]]; then
+                token="$(basename "${f}")"
+                break
+            fi
+        done
+    fi
+    deliver "${token}"
+    exit 0
+fi
+
+case "${url}" in
+    https://get.openziti.io/install.bash)
+        echo "# fake install.bash" ;;
+    */api/v2/versions|*/api/v1/version)
+        printf '{"controllerVersion":"%s"}\n' "$(fake_controller_version)" ;;
+    http://127.0.0.1:*/|http://citest-*)
+        for (( i = 0; i < 100; i++ )); do
+            [[ -f "${FAKE_STATE}/share-ready" ]] && break
+            command -p sleep 0.05
+        done
+        fake_fails named-share && exit 22
+        echo "<html>served by the zrok test endpoint</html>" ;;
+    *)
+        echo "fake curl: unexpected '$*'" >&2
+        echo "curl $*" >> "${FAKE_STATE}/refused"
+        exit 99 ;;
+esac

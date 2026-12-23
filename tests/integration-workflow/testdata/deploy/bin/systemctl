@@ -1,0 +1,64 @@
+#!/usr/bin/env bash
+# stands in for systemctl in the deployment script tests. FAKE_FAIL 'start-<unit>' fails a start and
+# 'inactive-<unit>' keeps a unit inactive, and 'no-pid-<unit>' leaves it without a main process; status prints the
+# services' credentials, as a careless unit's log lines in it might. 'show --property MainPID --value <unit>' prints
+# the main process of a zrok2 service (fake_main_pid). 'stop' leaves a unit inactive, in $FAKE_STATE/stopped-<unit>,
+# until it is started again or an installation brings it back (fake_installing); FAKE_FAIL 'stop-<unit>' leaves it
+# running.
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "systemctl $*"
+quiet=0
+args=()
+for a in "$@"; do
+    case "${a}" in
+        --quiet) quiet=1 ;;
+        --no-pager|--value|--property) ;;
+        *) args+=("${a}") ;;
+    esac
+done
+case "${args[0]:-}" in
+    is-active)
+        if fake_fails "inactive-${args[1]}" || [[ -e "${FAKE_STATE}/stopped-${args[1]%.service}" ]]; then
+            (( quiet )) || echo inactive
+            exit 3
+        fi
+        (( quiet )) || echo active
+        exit 0 ;;
+    start)
+        if fake_fails "start-${args[1]}"; then
+            echo "Job for ${args[1]} failed because the control process exited with error code." >&2
+            exit 1
+        fi
+        rm -f "${FAKE_STATE}/stopped-${args[1]%.service}"
+        exit 0 ;;
+    stop)
+        if fake_fails "stop-${args[1]}"; then
+            echo "Job for ${args[1]} canceled." >&2
+            exit 1
+        fi
+        touch "${FAKE_STATE}/stopped-${args[1]%.service}"
+        exit 0 ;;
+    show)
+        if [[ " ${args[*]} " == *" MainPID "* ]]; then
+            fake_main_pid "${args[-1]}"
+            exit 0
+        fi
+        printf 'ActiveState=failed\nSubState=failed\nResult=exit-code\nExecMainStatus=1\n'
+        exit 0 ;;
+    status)
+        echo "x ${args[1]}.service - fake unit"
+        mapfile -t secrets <<< "$(fake_service_secrets)"
+        fake_leak "${secrets[@]}"
+        fake_command_line
+        exit 3 ;;
+    restart)
+        rm -f "${FAKE_STATE}/stopped-${args[1]%.service}"
+        exit 0 ;;
+    enable|daemon-reload)
+        exit 0 ;;
+esac
+echo "fake systemctl: unexpected '$*'" >&2
+echo "systemctl $*" >> "${FAKE_STATE}/refused"
+exit 99

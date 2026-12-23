@@ -1,12 +1,13 @@
 import {describe, it, expect, vi} from "vitest";
 import {createName, deleteName, listNames, listNamespaces} from "../src/zrok/name";
-import {mockRoot, disabledRoot} from "./fixtures";
+import {mockRoot, disabledRoot, apiCalls} from "./fixtures";
+import {ShareApi} from "../src/api";
 
 vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        ShareApi: vi.fn().mockImplementation(() => ({
+        ShareApi: vi.fn().mockImplementation(function () { return {
             createShareName: vi.fn().mockResolvedValue(undefined),
             deleteShareName: vi.fn().mockResolvedValue(undefined),
             listAllNames: vi.fn().mockResolvedValue([
@@ -41,10 +42,10 @@ vi.mock("../src/api", async (importOriginal) => {
                     description: "a custom namespace",
                 },
             ]),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
-        })),
+        }; }),
     };
 });
 
@@ -59,6 +60,7 @@ describe("createName", () => {
         let entry = await createName(root, "my-name", "public");
         expect(entry.name).toBe("my-name");
         expect(entry.namespaceToken).toBe("public");
+        expect(apiCalls(ShareApi, "createShareName")).toContainEqual([{body: {namespaceToken: "public", name: "my-name"}}]);
     });
 });
 
@@ -71,6 +73,7 @@ describe("deleteName", () => {
     it("should delete a name without error", async () => {
         let root = mockRoot();
         await expect(deleteName(root, "my-name", "public")).resolves.not.toThrow();
+        expect(apiCalls(ShareApi, "deleteShareName")).toContainEqual([{body: {namespaceToken: "public", name: "my-name"}}]);
     });
 });
 

@@ -1,0 +1,61 @@
+<?xml version="1.0" encoding="UTF-8" ?>
+<testsuites name="vitest tests" tests="16" failures="0" errors="0" time="0">
+    <testsuite name="test/integration/access-lifecycle.test.ts" timestamp="2026-12-22T06:12:11.586Z" hostname="runner" tests="3" failures="0" errors="0" skipped="3" time="0">
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should create access to the share" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should appear in listAccesses" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/access-lifecycle.test.ts" name="access lifecycle integration &gt; should delete the access" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/enable-disable.test.ts" timestamp="2026-12-22T06:12:11.588Z" hostname="runner" tests="3" failures="0" errors="0" skipped="3" time="0">
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should have a valid environment after enable" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should report enabled status" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/enable-disable.test.ts" name="enable/disable integration &gt; should be idempotent on second enable" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/listing.test.ts" timestamp="2026-12-22T06:12:11.589Z" hostname="runner" tests="2" failures="0" errors="0" skipped="2" time="0">
+        <testcase classname="test/integration/listing.test.ts" name="listing integration &gt; should return empty shares list for fresh environment" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/listing.test.ts" name="listing integration &gt; should return empty accesses list for fresh environment" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/name-lifecycle.test.ts" timestamp="2026-12-22T06:12:11.590Z" hostname="runner" tests="4" failures="0" errors="0" skipped="4" time="0">
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should list namespaces including public" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should create a name in the public namespace" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should list names and find the created name" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/name-lifecycle.test.ts" name="name lifecycle integration &gt; should delete the name" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+    <testsuite name="test/integration/share-lifecycle.test.ts" timestamp="2026-12-22T06:12:11.593Z" hostname="runner" tests="4" failures="0" errors="0" skipped="4" time="0">
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should create a private tcpTunnel share" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should appear in listShares" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should return detail for the share" time="0">
+            <skipped/>
+        </testcase>
+        <testcase classname="test/integration/share-lifecycle.test.ts" name="share lifecycle integration &gt; should delete the share" time="0">
+            <skipped/>
+        </testcase>
+    </testsuite>
+</testsuites>

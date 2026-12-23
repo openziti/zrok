@@ -1,5 +1,7 @@
 import type { Config } from '@docusaurus/types';
 import type { ThemeConfig } from '@docusaurus/preset-classic';
+import fs from 'fs';
+import { createRequire } from 'module';
 import path from 'path';
 import { zrokFooter } from './src/components/footer';
 import {
@@ -104,6 +106,19 @@ const config: Config = {
                             ],
                         },
                     };
+                },
+            };
+        },
+        function jsYamlLicense() {
+            // src/components/cat-yaml.jsx puts js-yaml in the browser bundle, and js-yaml's builds carry no licence
+            // comment for the minifier to keep, so the licence of the copy the bundle resolves is published as a file.
+            return {
+                name: 'js-yaml-license',
+                async postBuild({ outDir }) {
+                    const pkg = createRequire(resolvePath('src/components/cat-yaml.jsx')).resolve('js-yaml/package.json');
+                    const dest = path.join(outDir, 'licenses', 'js-yaml', 'LICENSE.txt');
+                    await fs.promises.mkdir(path.dirname(dest), { recursive: true });
+                    await fs.promises.copyFile(path.join(path.dirname(pkg), 'LICENSE'), dest);
                 },
             };
         },

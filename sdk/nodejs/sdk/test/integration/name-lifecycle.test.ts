@@ -30,7 +30,7 @@ describe.skipIf(shouldSkip())("name lifecycle integration", () => {
 
     it("should list namespaces including public", async () => {
         let nss = await listNamespaces(root);
-        let publicNs = nss.find(ns => ns.name === "public");
+        let publicNs = nss.find(ns => ns.namespaceToken === "public");
         expect(publicNs).toBeDefined();
     });
 

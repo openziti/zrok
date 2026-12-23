@@ -10,6 +10,9 @@
     "deploy": "docusaurus deploy",
     "clear": "docusaurus clear",
     "serve": "docusaurus serve",
+    "check:content": "node scripts/check-content.mjs",
+    "check:diagrams": "node scripts/check-diagrams.mjs",
+    "check:navigation": "node scripts/check-navigation.mjs",
     "write-translations": "docusaurus write-translations",
     "write-heading-ids": "docusaurus write-heading-ids"
   },
@@ -30,6 +33,11 @@
   "devDependencies": {
     "@docusaurus/module-type-aliases": "^3.7.0",
     "yaml-loader": "^0.8.0"
+  },
+  "resolutions": {
+    "@netfoundry/docusaurus-theme/**/ai": "5.0.222",
+    "**/@docusaurus/mdx-loader/image-size": "2.1.0",
+    "@docusaurus/theme-mermaid/mermaid": "^11.17.2"
   },
   "browserslist": {
     "production": [

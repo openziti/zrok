@@ -59,11 +59,29 @@ func NewHTTP(cfg *Config) (*HttpFrontend, error) {
 	if err != nil {
 		return nil, errors.Wrap(err, "error loading ziti context")
 	}
-	zDialCtx := zitiDialContext{ctx: zCtx}
 	superNetwork, _ := root.SuperNetwork()
 	if superNetwork {
 		util.EnableSuperNetwork(zCfg)
 	}
+
+	if err := configureOauth(context.Background(), cfg, cfg.Tls != nil); err != nil {
+		return nil, err
+	}
+	handler, err := newHandler(cfg, zCtx, signingKey)
+	if err != nil {
+		return nil, err
+	}
+	return &HttpFrontend{
+		cfg:     cfg,
+		zCtx:    zCtx,
+		handler: handler,
+	}, nil
+}
+
+// newHandler builds the frontend's request handler: share resolution and authentication in front of a reverse proxy
+// that dials each share's service through zCtx.
+func newHandler(cfg *Config, zCtx ziti.Context, signingKey []byte) (http.Handler, error) {
+	zDialCtx := zitiDialContext{ctx: zCtx}
 	zTransport := http.DefaultTransport.(*http.Transport).Clone()
 	zTransport.DialContext = zDialCtx.Dial
 
@@ -72,15 +90,7 @@ func NewHTTP(cfg *Config) (*HttpFrontend, error) {
 		return nil, err
 	}
 	proxy.Transport = zTransport
-	if err := configureOauth(context.Background(), cfg, cfg.Tls != nil); err != nil {
-		return nil, err
-	}
-	handler := shareHandler(util.NewRequestsWrapper(proxy), cfg, signingKey, zCtx)
-	return &HttpFrontend{
-		cfg:     cfg,
-		zCtx:    zCtx,
-		handler: handler,
-	}, nil
+	return shareHandler(util.NewRequestsWrapper(proxy), cfg, signingKey, zCtx), nil
 }
 
 func (f *HttpFrontend) Run() error {

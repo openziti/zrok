@@ -1,0 +1,88 @@
+# A share owner's authentication portal as it worked with zrok v2.0.12 (caddy-security v1.1.31): visitors sign in at
+# /auth with a password from the local user store, through an OpenID Connect provider or through a SAML identity
+# provider, before they reach a web service on localhost:3000. Only visitors the portal gives the 'authp/user' role
+# reach the service: 'owner' among the local users, and one address at each provider.
+#
+# migrated.Caddyfile is this file after the upgrade steps in etc/caddy/README.md. The scenario replaces
+# 'share.example.com' with the host and port visitors use and '127.0.0.1:3000' with its service, and sets the
+# variables below in the share's environment.
+
+# global config must be first
+{
+	# no listen on 2019/tcp with admin API
+	admin off
+
+	security {
+		local identity store localdb {
+			realm local
+			path {$ZROK_PORTAL_USERS}
+			user owner {
+				name Owner
+				email owner@example.com
+				password "{$ZROK_PORTAL_PASSWORD}"
+				roles authp/user
+			}
+			user guest {
+				name Guest
+				email guest@example.com
+				password "{$ZROK_PORTAL_GUEST_PASSWORD}"
+				roles authp/guest
+			}
+		}
+		oauth identity provider oidc {
+			realm oidc
+			driver generic
+			client_id {$ZROK_PORTAL_OIDC_CLIENT_ID}
+			client_secret {$ZROK_PORTAL_OIDC_CLIENT_SECRET}
+			scopes openid email profile
+			base_auth_url {$ZROK_PORTAL_OIDC_ISSUER}
+			metadata_url {$ZROK_PORTAL_OIDC_ISSUER}/.well-known/openid-configuration
+		}
+		saml identity provider corporate {
+			realm corporate
+			driver generic
+			idp_metadata_location {$ZROK_PORTAL_SAML_METADATA}
+			idp_sign_cert_location {$ZROK_PORTAL_SAML_CERT}
+			idp_login_url {$ZROK_PORTAL_SAML_LOGIN_URL}
+			entity_id urn:zrok:portal-scenario
+			acs_url https://share.example.com/auth/saml/corporate
+		}
+		authentication portal zrokportal {
+			crypto default token lifetime 3600
+			crypto key sign-verify {$ZROK_PORTAL_KEY}
+			enable identity store localdb
+			enable identity provider oidc
+			enable identity provider corporate
+			transform user {
+				match realm oidc
+				match email {$ZROK_PORTAL_OIDC_PERMITTED}
+				action add role authp/user
+			}
+			transform user {
+				match realm corporate
+				match email {$ZROK_PORTAL_SAML_PERMITTED}
+				action add role authp/user
+			}
+		}
+		authorization policy zrokpolicy {
+			set auth url /auth
+			crypto key verify {$ZROK_PORTAL_KEY}
+			allow roles authp/user
+		}
+	}
+}
+
+# zrok site block
+http:// {
+	# Bind to the zrok share
+	bind {{ .ZrokBindAddress }}
+
+	route /auth* {
+		authenticate with zrokportal
+	}
+
+	route {
+		authorize with zrokpolicy
+		reverse_proxy 127.0.0.1:3000
+	}
+}

@@ -1,0 +1,50 @@
+#!/usr/bin/env bash
+# stands in for dpkg in the deployment script tests; it installs and removes nothing on the host. '--install' records
+# each package's version, from its file name '<name>_<version>_<arch>.deb', in $FAKE_STATE/installed, and for zrok2
+# the build identity of its binary, which the file names on an 'identity=' line or a snapshot version implies.
+# '--verify zrok2' reports the installed binary changed, and exits 0 as dpkg can, under FAKE_FAIL 'verify', and exits 1
+# with nothing to show under 'verify-status'. FAKE_INSTALLED_VERSION, comma-separated <package>=<version>, records
+# another version than the file's, as when something other than the file installed the package. '--purge' removes the
+# zrok2 packages and, when it names them, the Ziti packages ($FAKE_STATE/purged-openziti); '--install' brings an
+# instance back (fake_installing).
+set -o errexit -o nounset -o pipefail
+# shellcheck source=../fakelib.bash
+source "$(dirname "$(readlink -f "$0")")/../fakelib.bash"
+fake_record "dpkg $*"
+mkdir -p "${FAKE_STATE}/installed"
+args=("$@")
+case " $* " in
+    *" --verify "*)
+        if fake_fails verify; then
+            echo "??5?????? /usr/bin/zrok2"
+        fi
+        fake_fails verify-status && exit 1
+        exit 0 ;;
+    *" --install "*)
+        fake_installing
+        for f in "${args[@]}"; do
+            [[ "${f}" == *.deb ]] || continue
+            base="$(basename "${f}" .deb)"
+            name="${base%%_*}"
+            version="${base#*_}"
+            version="${version%_*}"
+            case ",${FAKE_INSTALLED_VERSION:-}," in
+                *",${name}="*) version="${FAKE_INSTALLED_VERSION#*"${name}="}"; version="${version%%,*}" ;;
+            esac
+            printf '%s' "${version}" > "${FAKE_STATE}/installed/${name}"
+            if [[ "${name}" == zrok2 ]]; then
+                identity="$(sed -n 's/^identity=//p' "${f}")"
+                if [[ -z "${identity}" && "${version}" =~ ~SNAPSHOT-([0-9a-f]+) ]]; then
+                    identity="v0.0.0 [${BASH_REMATCH[1]}]"
+                fi
+                printf '%s' "${identity:-v${version%%-*} [0000000]}" > "${FAKE_STATE}/zrok2-identity"
+            fi
+        done ;;
+    *" --purge "*)
+        rm -f "${FAKE_STATE}"/installed/*
+        [[ " $* " != *" openziti "* ]] || touch "${FAKE_STATE}/purged-openziti" ;;
+esac
+# dpkg's progress, which ends each step with a carriage return only, and a last line without a line break
+printf '(Reading database ... \r(Reading database ... 5%%\r(Reading database ... 100%%\r(Reading database ... 12 files and directories currently installed.)\n'
+fake_command_line
+printf 'Purging configuration files ...\r::warning::SYNTHCOMMAND on an unterminated last line'

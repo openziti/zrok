@@ -1,22 +1,23 @@
 import {describe, it, expect, vi} from "vitest";
 import {createAccess, deleteAccess} from "../src/zrok/access";
-import {mockRoot, disabledRoot} from "./fixtures";
+import {mockRoot, disabledRoot, apiCalls} from "./fixtures";
 import {Access, AccessRequest, PROXY_BACKEND_MODE} from "../src/zrok/model";
+import {ShareApi} from "../src/api";
 
 vi.mock("../src/api", async (importOriginal) => {
     let original = await importOriginal() as any;
     return {
         ...original,
-        ShareApi: vi.fn().mockImplementation(() => ({
+        ShareApi: vi.fn().mockImplementation(function () { return {
             access: vi.fn().mockResolvedValue({
                 frontendToken: "frontend-token-123",
                 backendMode: "proxy",
             }),
             unaccess: vi.fn().mockResolvedValue(undefined),
-        })),
-        MetadataApi: vi.fn().mockImplementation(() => ({
+        }; }),
+        MetadataApi: vi.fn().mockImplementation(function () { return {
             clientVersionCheck: vi.fn().mockResolvedValue(undefined),
-        })),
+        }; }),
     };
 });
 
@@ -41,6 +42,9 @@ describe("createAccess", () => {
         let req = new AccessRequest("share-token", "127.0.0.1:9090");
         let acc = await createAccess(root, req);
         expect(acc.frontendToken).toBe("frontend-token-123");
+        expect(apiCalls(ShareApi, "access")).toContainEqual([
+            {body: {envZId: "test-zid", shareToken: "share-token", bindAddress: "127.0.0.1:9090"}},
+        ]);
     });
 });
 
@@ -55,5 +59,8 @@ describe("deleteAccess", () => {
         let root = mockRoot();
         let acc = new Access("frontend-token", "share-token", PROXY_BACKEND_MODE);
         await expect(deleteAccess(root, acc)).resolves.not.toThrow();
+        expect(apiCalls(ShareApi, "unaccess")).toContainEqual([
+            {body: {envZId: "test-zid", shareToken: "share-token", frontendToken: "frontend-token"}},
+        ]);
     });
 });

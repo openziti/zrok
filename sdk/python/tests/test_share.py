@@ -34,7 +34,7 @@ def _basic_auth_request(entries):
         BackendMode=model.PROXY_BACKEND_MODE,
         ShareMode=model.PUBLIC_SHARE_MODE,
         Target="http://localhost:8080",
-        Frontends=["public"],
+        NameSelections=[model.NameSelection(NamespaceToken="public")],
         BasicAuth=entries,
     )
 
@@ -61,7 +61,7 @@ class TestCreateShare:
             BackendMode=model.PROXY_BACKEND_MODE,
             ShareMode=model.PUBLIC_SHARE_MODE,
             Target="http://localhost:8080",
-            Frontends=["public"],
+            NameSelections=[model.NameSelection(NamespaceToken="public")],
         )
 
         with patch("zrok2.share.ShareApi", return_value=mock_share_api), \

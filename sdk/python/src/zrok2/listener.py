@@ -1,4 +1,5 @@
 import openziti
+from zrok2._ziti import load_environment_identity
 from zrok2.environment.root import Root
 
 
@@ -10,10 +11,10 @@ class Listener():
     def __init__(self, shrToken: str, root: Root):
         self.shrToken = shrToken
         self.root = root
-        ztx = openziti.load(
-            self.root.ZitiIdentityNamed(
-                self.root.EnvironmentIdentityName()))
-        self.__server = ztx.bind(self.shrToken)
+        self.__server = load_environment_identity(self.root).bind(self.shrToken)
+        # binding leaves the socket non-blocking on posix, where the native accept then fails at once when no client is
+        # waiting, instead of waiting for one. accept waits, as it does on an ordinary socket.
+        self.__server.setblocking(True)
 
     def __enter__(self) -> openziti.zitisock.ZitiSocket:
         self.listen()

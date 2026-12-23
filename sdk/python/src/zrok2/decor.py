@@ -1,5 +1,6 @@
 from dataclasses import dataclass
 import openziti
+from zrok2._ziti import load_environment_identity
 from zrok2.environment.root import Root
 
 
@@ -13,8 +14,7 @@ class Opts:
 
 class MonkeyPatch(openziti.monkeypatch):
     def __init__(self, opts: {}, *args, **kwargs):
-        zif = opts['cfg'].root.ZitiIdentityNamed(opts['cfg'].root.EnvironmentIdentityName())
-        cfg = dict(ztx=openziti.load(zif), service=opts['cfg'].shrToken)
+        cfg = dict(ztx=load_environment_identity(opts['cfg'].root), service=opts['cfg'].shrToken)
         super(MonkeyPatch, self).__init__(bindings={(opts['cfg'].bindHost, opts['cfg'].bindPort): cfg}, *args, **kwargs)
 
     def __enter__(self):

@@ -1,0 +1,32 @@
+{"Time":"2026-12-19T13:52:30.44862743-05:00","Action":"start","Package":"example.com/integrationfixture/nofiles"}
+{"Time":"2026-12-19T13:52:30.448718874-05:00","Action":"output","Package":"example.com/integrationfixture/nofiles","Output":"?   \texample.com/integrationfixture/nofiles\t[no test files]\n"}
+{"Time":"2026-12-19T13:52:30.448732432-05:00","Action":"skip","Package":"example.com/integrationfixture/nofiles","Elapsed":0}
+{"Time":"2026-12-19T13:52:36.882043419-05:00","Action":"start","Package":"example.com/integrationfixture/other"}
+{"Time":"2026-12-19T13:52:36.882413276-05:00","Action":"start","Package":"example.com/integrationfixture/sdk"}
+{"Time":"2026-12-19T13:52:36.884130691-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"testing: warning: no tests to run\n"}
+{"Time":"2026-12-19T13:52:36.884183207-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884476929-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable"}
+{"Time":"2026-12-19T13:52:36.884520501-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"=== RUN   TestIntegrationEnableDisable\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884528495-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"    sdk_test.go:20: ZROK2_ADMIN_TOKEN not set — skipping integration tests\n"}
+{"Time":"2026-12-19T13:52:36.884537425-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Output":"--- SKIP: TestIntegrationEnableDisable (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884541506-05:00","Action":"skip","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationEnableDisable","Elapsed":0}
+{"Time":"2026-12-19T13:52:36.884548362-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle"}
+{"Time":"2026-12-19T13:52:36.884551387-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"=== RUN   TestIntegrationShareLifecycle\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884556609-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"    sdk_test.go:29: ZROK2_ADMIN_TOKEN not set — skipping integration tests\n"}
+{"Time":"2026-12-19T13:52:36.884561916-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Output":"--- SKIP: TestIntegrationShareLifecycle (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884565335-05:00","Action":"skip","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationShareLifecycle","Elapsed":0}
+{"Time":"2026-12-19T13:52:36.884569653-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle"}
+{"Time":"2026-12-19T13:52:36.884572583-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"=== RUN   TestIntegrationAccessLifecycle\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884578732-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"    sdk_test.go:35: ZROK2_ADMIN_TOKEN not set — skipping integration tests\n"}
+{"Time":"2026-12-19T13:52:36.884583046-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Output":"--- SKIP: TestIntegrationAccessLifecycle (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884586307-05:00","Action":"skip","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationAccessLifecycle","Elapsed":0}
+{"Time":"2026-12-19T13:52:36.884591527-05:00","Action":"run","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview"}
+{"Time":"2026-12-19T13:52:36.884604078-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"=== RUN   TestIntegrationOverview\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884608468-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"    sdk_test.go:39: ZROK2_ADMIN_TOKEN not set — skipping integration tests\n"}
+{"Time":"2026-12-19T13:52:36.884612604-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Output":"--- SKIP: TestIntegrationOverview (0.00s)\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884615884-05:00","Action":"skip","Package":"example.com/integrationfixture/sdk","Test":"TestIntegrationOverview","Elapsed":0}
+{"Time":"2026-12-19T13:52:36.884619148-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"PASS\n","OutputType":"frame"}
+{"Time":"2026-12-19T13:52:36.884561706-05:00","Action":"output","Package":"example.com/integrationfixture/other","Output":"ok  \texample.com/integrationfixture/other\t0.002s [no tests to run]\n"}
+{"Time":"2026-12-19T13:52:36.884645315-05:00","Action":"pass","Package":"example.com/integrationfixture/other","Elapsed":0.003}
+{"Time":"2026-12-19T13:52:36.884670454-05:00","Action":"output","Package":"example.com/integrationfixture/sdk","Output":"ok  \texample.com/integrationfixture/sdk\t0.002s\n"}
+{"Time":"2026-12-19T13:52:36.88469302-05:00","Action":"pass","Package":"example.com/integrationfixture/sdk","Elapsed":0.002}

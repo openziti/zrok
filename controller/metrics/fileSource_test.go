@@ -30,6 +30,14 @@ func startFileSourceTest(t *testing.T, path string) (chan ZitiEventMsg, func()) 
 	events := make(chan ZitiEventMsg, 8)
 	join, err := src.Start(events)
 	require.NoError(t, err)
+	// tail.Cleanup removes the path's inotify watch from a tracker that every
+	// tail in the process shares, counted per path. a stopping tail already
+	// removes its own watch, so a Cleanup between two tails of one path removes
+	// a watch too many: the next tail's watch is never added, or is removed
+	// under it, and that tail never sees an append. registered before stop, it
+	// runs at the end of the test, after this source and any later one have
+	// stopped.
+	t.Cleanup(func() { src.t.Cleanup() })
 	stopped := false
 	stop := func() {
 		if stopped {
@@ -40,7 +48,6 @@ func startFileSourceTest(t *testing.T, path string) (chan ZitiEventMsg, func()) 
 		go func() {
 			src.Stop()
 			<-join
-			src.t.Cleanup()
 			_ = src.ptrF.Close()
 			close(done)
 		}()
@@ -126,6 +133,9 @@ func TestFileSourceRestartResumesUnfinishedLine(t *testing.T) {
 	require.Empty(t, events)
 
 	events, _ = startFileSourceTest(t, path)
+	// the restarted tail reaches the end of the file and waits for a change
+	// before the rest of the line is appended.
+	requireNoFileLine(t, events)
 	appendUsageFile(t, path, "2}\n")
 	requireFileLine(t, events, `{"event":2}`)
 	requireNoFileLine(t, events)

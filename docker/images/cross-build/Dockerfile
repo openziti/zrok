@@ -1,4 +1,4 @@
-FROM golang:1.27.3 AS golang
+FROM golang:1.27.5 AS golang
 
 FROM debian:bookworm-slim
 #

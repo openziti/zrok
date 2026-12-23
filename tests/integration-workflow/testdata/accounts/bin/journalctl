@@ -1,0 +1,12 @@
+#!/usr/bin/env bash
+# stands in for journalctl in the account scenario step's tests: a controller journal with a mail failure, a line
+# that carries a registration token, an unrelated line, a mail line that names a token, and a mail error that would act as a workflow command
+set -o errexit -o nounset -o pipefail
+printf 'journalctl %s\n' "$*" >> "${FAKE_STATE}/calls"
+cat <<'LOG'
+{"level":"ERROR","msg":"error sending verification email for 'scenario-1-mail@zrok.internal': dial failed: tls: failed to verify certificate: x509: certificate signed by unknown authority"}
+{"level":"INFO","msg":"account request for 'scenario-1-mail@zrok.internal' has registration token 'SYNTHSECRETregtoken'"}
+{"level":"INFO","msg":"received login request for email 'scenario-1-mail@zrok.internal'"}
+{"level":"INFO","msg":"limit warning email sent with token 'SYNTHSECRETmailtoken', a line only the deny filter stops"}
+{"level":"ERROR","msg":"error sending limit warning email to 'scenario-1-mail@zrok.internal': ##[error]a mail error that would act as a workflow command"}
+LOG

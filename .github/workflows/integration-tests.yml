@@ -3,25 +3,52 @@ name: Integration Tests
 
 on:  # yamllint disable-line rule:truthy
   workflow_dispatch:
+    inputs:
+      recovery:
+        description: also run the dynamic frontend recovery scenario, which interrupts its AMQP subscription
+        type: boolean
+        default: false
   pull_request:
     branches: [main]
     paths:
       - 'sdk/python/**'
       - 'sdk/golang/**'
+      - 'sdk/nodejs/sdk/**'
       - 'docker/compose/zrok2-instance/**'
       - 'website/build/zrok2-instance/**'
       - 'nfpm/**'
       - '.goreleaser-linux-amd64.yml'
       - '.github/workflows/integration-tests.yml'
+      - 'tests/integration-workflow/**'
+      - 'tests/account-scenario/**'
+      - 'tests/oidc-scenario/**'
+      - 'tests/listing-scenario/**'
+      - 'tests/portal-scenario/**'
+      - 'tests/proxy-scenario/**'
+      - 'tests/node-sdk-scenario/**'
+      - 'internal/proxytest/**'
+      - 'tests/oidcprovider/**'
+      - 'tests/browser/**'
   push:
     branches: [main]
     paths:
       - 'sdk/python/**'
       - 'sdk/golang/**'
+      - 'sdk/nodejs/sdk/**'
       - 'docker/compose/zrok2-instance/**'
       - 'website/build/zrok2-instance/**'
       - 'nfpm/**'
       - '.goreleaser-linux-amd64.yml'
+      - 'tests/integration-workflow/**'
+      - 'tests/account-scenario/**'
+      - 'tests/oidc-scenario/**'
+      - 'tests/listing-scenario/**'
+      - 'tests/portal-scenario/**'
+      - 'tests/proxy-scenario/**'
+      - 'tests/node-sdk-scenario/**'
+      - 'internal/proxytest/**'
+      - 'tests/oidcprovider/**'
+      - 'tests/browser/**'
 
 concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
@@ -29,16 +56,20 @@ concurrency:
 
 jobs:
   # Docker Compose: build from source, start the full stack, run Python
-  # SDK integration tests against the live API.
+  # and Node SDK integration tests against the live API.
   docker-compose:
     name: Docker Compose + Python SDK
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
       - uses: actions/setup-python@v5
         with:
           python-version: '3.12'
+      # the Node SDK's build and tests need Node.js 22.18 or later; the repository's .nvmrc selects 20 for the UIs
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22.x
 
       - name: Install Python SDK and example dependencies
         run: |
@@ -73,35 +104,162 @@ jobs:
           fi
           echo "ZITI_TEST_VERSION=${V}" | tee -a "$GITHUB_OUTPUT"
 
+      # the candidate is the commit actions/checkout checked out, github.sha: the dispatched or pushed commit, or for a
+      # pull request the test merge commit of its head into the base branch. the script builds one image from it, runs
+      # every zrok2 service on that image and fails unless each one, and the controller's reported version, is shown to
+      # be it.
       - name: Start zrok2 instance (built from source)
+        id: deploy
         run: |
-          ARGS=(--keep --ziti-tag "${{ steps.ziti-docker-version.outputs.ZITI_TEST_VERSION }}")
+          ARGS=(--keep --expected-revision "${{ github.sha }}" --ziti-tag "${{ steps.ziti-docker-version.outputs.ZITI_TEST_VERSION }}")
           if [[ -n "${{ vars.ZITI_TEST_REPO }}" ]]; then
             ARGS+=(--ziti-repo "${{ vars.ZITI_TEST_REPO }}")
           fi
           bash docker/compose/zrok2-instance/dangerous.docker.test.bash "${ARGS[@]}"
         timeout-minutes: 13
 
+      # the required runs below fail on missing configuration, zero tests, any skip and any failure. the admin token is
+      # read from the instance's .env and exported alone. on a runner it is registered for masking before anything
+      # uses it, so the runner's output hides it; the step summary carries only identifiers, outcomes and counts.
       - name: Run Python SDK integration tests
-        run: |
-          source docker/compose/zrok2-instance/.env
-          sdk/python/.venv/bin/pytest sdk/python/tests/integration/ -v --tb=short
+        shell: bash
         env:
           ZROK2_API_ENDPOINT: http://localhost:18080
-
-      - name: Run Python SDK example tests
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          RESULTS: ${{ runner.temp }}/python-integration.xml
         run: |
-          source docker/compose/zrok2-instance/.env
-          ZROK2_API_ENDPOINT=http://localhost:18080 \
-          ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" \
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
+          if [[ -z "${ZROK2_API_ENDPOINT}" || -z "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::error::ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set for the required integration run"
+            exit 1
+          fi
+          status=0
+          sdk/python/.venv/bin/pytest sdk/python/tests/integration/ -v --tb=short -p no:cacheprovider \
+            --junitxml="${RESULTS}" || status=$?
+          python3 tests/integration-workflow/check-results.py --format junit --exit-status "${status}" \
+            --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
+
+      # zrok v2 reports a share's endpoint as a host name; the harness reaches it through this instance's public
+      # frontend, at the scheme and port below
+      - name: Run Python SDK example tests
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          ZROK2_FRONTEND_SCHEME: http
+          ZROK2_FRONTEND_PORT: '8080'
+        run: |
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
           bash sdk/python/examples/test-examples.bash
 
-      - name: Dump container logs on failure
-        if: failure()
+      # the Node SDK's controller-backed suites, test/integration/ alone: some unit tests assume no controller is
+      # configured. held as the Python run is, from Vitest's JUnit report. each suite creates a scenario account,
+      # retained as the inventory's scenario class, and releases the environment, share, access and name it creates.
+      - name: Run Node SDK integration tests
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          RESULTS: ${{ runner.temp }}/node-integration.xml
         run: |
-          cd docker/compose/zrok2-instance
-          docker compose logs --tail=200 || true
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          if [[ -z "${ZROK2_API_ENDPOINT}" || -z "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::error::ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set for the required integration run"
+            exit 1
+          fi
+          # the token is not exported: it reaches vitest and the results checker alone, never npm
+          NODE_VERSION="$(node --version)"
+          if ! [[ "${NODE_VERSION}" =~ ^v22\.(1[89]|[2-9][0-9])\.[0-9]+$ ]]; then
+            echo "::error::the Node SDK needs Node.js 22.18 or later on the 22.x line, not '${NODE_VERSION//[^A-Za-z0-9.]/?}'"
+            exit 1
+          fi
+          (cd sdk/nodejs/sdk && npm ci --no-audit --no-fund)
+          status=0
+          (cd sdk/nodejs/sdk && ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" node_modules/.bin/vitest run test/integration/ \
+            --reporter=default --reporter=junit --outputFile.junit="${RESULTS}") || status=$?
+          ZROK2_ADMIN_TOKEN="${ZROK2_ADMIN_TOKEN}" python3 tests/integration-workflow/check-results.py --format junit \
+            --exit-status "${status}" --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
+        timeout-minutes: 10
 
+      # the SDK as an application installs it: built from the checkout, packed, and installed in a clean consumer
+      # outside the SDK tree, which serves a unique response through express(share) on a public share; the harness
+      # fetches it through this instance's public frontend and requires it exactly, then the consumer releases the
+      # share and disables its environment. its scenario account is retained, as the inventory's scenario class.
+      - name: Run Node SDK packed consumer
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_INSTANCE_ENV: docker/compose/zrok2-instance/.env
+          ZROK2_FRONTEND_SCHEME: http
+          ZROK2_FRONTEND_PORT: '8080'
+        run: |
+          if [[ ! -f "${ZROK2_INSTANCE_ENV}" ]]; then
+            echo "::error::instance environment file '${ZROK2_INSTANCE_ENV}' not found"
+            exit 1
+          fi
+          ZROK2_ADMIN_TOKEN="$(unset ZROK2_ADMIN_TOKEN; source "${ZROK2_INSTANCE_ENV}" >/dev/null; printf '%s' "${ZROK2_ADMIN_TOKEN:-}")"
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
+          bash tests/node-sdk-scenario/packed-consumer.bash
+        timeout-minutes: 10
+
+      # what the canary and the tests leave out, with the zrok2 binary of the candidate's controller container: private
+      # access between two accounts' environments, public and named routing with unique payloads, and the metrics of
+      # that traffic attributed in InfluxDB. a manual dispatch with 'recovery' also interrupts the dynamic frontend's
+      # AMQP subscription and checks what it recovers. everything the scenarios create is released, passed or failed,
+      # before the inventory counts what remains.
+      - name: Run end-to-end scenarios
+        env:
+          RECOVERY: ${{ inputs.recovery && 'true' || 'false' }}
+        run: |
+          ARGS=(--scenarios --expected-revision "${{ github.sha }}")
+          if [[ "${RECOVERY}" == "true" ]]; then
+            ARGS+=(--recovery)
+          fi
+          bash docker/compose/zrok2-instance/dangerous.docker.test.bash "${ARGS[@]}"
+        timeout-minutes: 10
+
+      # what the canary, the tests and the examples left on the controller, read-only from its database. it fails
+      # unless every temporary environment, share and access was released; the test accounts and the canary's reserved
+      # name are retained and counted. it runs after a failed test too, and not when there is no instance to read.
+      - name: Inventory the controller
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --inventory
+
+      # each service's state, redacted with the credentials in the instance's .env. the deployment step shows the
+      # container logs itself when it fails: this separate invocation cannot know every credential they carry, the
+      # canary's account token among them, so it withholds them.
+      - name: Show stack status on failure
+        if: failure()
+        run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --diagnostics
+
+      # fails, without hiding an earlier failure, when the tear down fails or leaves a container, network or volume of
+      # the instance behind
       - name: Tear down
         if: always()
         run: bash docker/compose/zrok2-instance/dangerous.docker.test.bash --only-clean
@@ -159,34 +317,145 @@ jobs:
           fi
           echo "ZITI_TEST_VERSION=${V}" | tee -a "$GITHUB_OUTPUT"
 
+      # the candidate is github.sha, as in the docker job. the script fails unless the installed packages are its
+      # snapshot and the running zrok2 services and controller are shown to be it.
       - name: Run Linux deployment test (keep instance)
+        id: deploy
         env:
           ZITIPAX_DEB: ${{ vars.ZITIPAX_DEB }}
           ZITIPAX_RPM: ${{ vars.ZITIPAX_RPM }}
         run: |
           bash ./nfpm/dangerous.linux.test.bash \
             --keep \
+            --expected-revision "${{ github.sha }}" \
             --ziti-version "${{ steps.ziti-version.outputs.ZITI_TEST_VERSION }}"
 
+      # the admin token is the first entry under admin.secrets in the controller configuration the bootstrap wrote
       - name: Run Go SDK integration tests
+        shell: bash
+        env:
+          ZROK2_API_ENDPOINT: http://localhost:18080
+          ZROK2_CTRL_CONFIG: /etc/zrok2/ctrl.yml
+          RESULTS: ${{ runner.temp }}/go-integration.json
         run: |
-          ADMIN_TOKEN=$(sudo grep -A1 'secrets:' /etc/zrok2/ctrl.yml | tail -1 | tr -d ' -')
-          ZROK2_API_ENDPOINT=http://localhost:18080 \
-          ZROK2_ADMIN_TOKEN="${ADMIN_TOKEN}" \
-          go test ./sdk/golang/sdk/... -run Integration -v -count=1
+          ZROK2_ADMIN_TOKEN="$(sudo awk '
+            /^[^[:space:]#]/ { admin = ($0 ~ /^admin:[[:space:]]*$/); secrets = 0; next }
+            admin && /^[[:space:]]+secrets:[[:space:]]*$/ { secrets = 1; next }
+            secrets && /^[[:space:]]+-[[:space:]]*[^[:space:]]/ { sub(/^[[:space:]]+-[[:space:]]*/, ""); sub(/[[:space:]]+$/, ""); print; exit }
+            secrets && /^[[:space:]]+[^[:space:]-]/ { secrets = 0 }
+          ' "${ZROK2_CTRL_CONFIG}")" || {
+            echo "::error::unable to read controller configuration '${ZROK2_CTRL_CONFIG}'"
+            exit 1
+          }
+          if [[ "${GITHUB_ACTIONS:-}" == "true" && -n "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::add-mask::${ZROK2_ADMIN_TOKEN}"
+          fi
+          export ZROK2_ADMIN_TOKEN
+          if [[ -z "${ZROK2_API_ENDPOINT}" || -z "${ZROK2_ADMIN_TOKEN}" ]]; then
+            echo "::error::ZROK2_API_ENDPOINT and ZROK2_ADMIN_TOKEN must both be set for the required integration run"
+            exit 1
+          fi
+          status=0
+          go test ./sdk/golang/sdk/... -run Integration -count=1 -json > "${RESULTS}" || status=$?
+          python3 tests/integration-workflow/check-results.py --format gotest --exit-status "${status}" \
+            --summary "${GITHUB_STEP_SUMMARY:-/dev/null}" --redact-env ZROK2_ADMIN_TOKEN "${RESULTS}"
 
+      # zrok's own OIDC sign-in, a declined sign-in and sign-out, end to end through both frontend implementations, as
+      # a browser goes through them. the script hands the scenario the admin secret and copies of the frontend's
+      # configuration and identity; the scenario runs a local OIDC provider for synthetic identities and, from the
+      # installed candidate, a 'zrok2 access public' and a 'zrok2 access dynamicProxy' of its own on loopback, beside
+      # the instance's frontend, which it leaves alone, as it does the controller. it runs before the account
+      # scenarios, which reconfigure the controller. the synthetic account is retained, as the inventory's scenario
+      # class; its environment and shares are released, and the provider and frontends stopped.
+      - name: Run frontend OIDC scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          RESULTS: ${{ runner.temp }}/oidc-scenario.json
+        run: bash tests/oidc-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 10
+
+      # the default directory listing of a 'zrok2 share public --backend-mode web' share and of a '--backend-mode
+      # caddy' share using 'file_server browse', as a real browser sees it over HTTPS: the scenario runs both shares
+      # from the installed candidate for a synthetic account, and browses each in a headless Chrome with a fresh
+      # profile, through a TLS front on loopback whose test authority that browser alone trusts, the instance's
+      # frontend and the OpenZiti network. it checks the listing, the zrok and Caddy branding in both color schemes,
+      # both layouts, navigation, sorting, filtering, previews and a download at desktop and narrow widths, and that a
+      # deliberately wrong payload, missing branding, a broken preview and a policy violation each fail their check.
+      # it runs before the account scenarios, which restart the controller. the account is retained, as the
+      # inventory's scenario class; its environment and shares are released, and the browser, front and share
+      # workers stopped.
+      - name: Run directory listing scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/listing-scenario.json
+        run: bash tests/listing-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 10
+
+      # a share owner's upgrade of a caddy-security authentication portal from v2.0.12: the script downloads the
+      # v2.0.12 release's zrok2 and verifies it against pinned digests; the scenario shares a portal Caddyfile with it
+      # on a reserved name for a synthetic account, then with the installed candidate on the same name, first unchanged,
+      # which must fail, then after the upgrade steps in etc/caddy/README.md. a headless Chrome with a fresh profile
+      # signs in by password, OpenID Connect and SAML against providers of the scenario's own on loopback, over HTTPS
+      # through a TLS front whose test authority that browser alone trusts, the instance's frontend and the OpenZiti
+      # network. against the upgraded portal it checks each method's sign-in, return to the page asked for, session,
+      # refusal without the permission and sign-out, and that altered content, a plain HTTP redirect and an ignored
+      # permission each fail their check. the account is retained, as the inventory's scenario class; its name is
+      # deleted, its environment and shares released, and the browser, front, providers and share workers stopped.
+      - name: Run authentication portal scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/portal-scenario.json
+        run: bash tests/portal-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 12
+
+      # public Caddyfile shares of a synthetic HTTP service on loopback, from the installed candidate for a synthetic
+      # account. the scenario forwards an ordinary response, trailers and an event stream over HTTP/1.1 and over
+      # HTTP/2 through a TLS dynamicProxy of its own on loopback, whose test authority its client alone trusts, and
+      # requires the protocol each asked for, so a silent fall back fails. it exports traces and Caddy's request
+      # metrics over verified TLS to a collector on loopback, and releases shares with a final trace still queued:
+      # through 'share public --force-local', and through a candidate agent of its own, once with the collector
+      # healthy and once refusing every export for longer than the agent allows a worker to stop, where the final
+      # batch may be lost but the worker must exit and the controller release the share. it runs before the account
+      # scenarios, which restart the controller. the account is retained, as the inventory's scenario class; its
+      # environment and shares are released, and the frontend, agent and share workers stopped.
+      - name: Run proxy and telemetry scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/proxy-scenario.json
+        run: bash tests/proxy-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 12
+
+      # registration, password reset and a bandwidth warning, end to end through the controller's own mail. the
+      # script points the kept controller at a local SMTP sink, which it alone is told to trust, opens invitations and
+      # sets a warning-only bandwidth threshold, then runs the scenario: it captures each message, uses the delivered
+      # links, and sends real traffic through a share of the registered account until the limits agent warns. the
+      # synthetic account is retained, as the inventory's scenario class; its environment and share are released.
+      - name: Run account and mail scenarios
+        env:
+          ZROK2_API_ENDPOINT: http://127.0.0.1:18080
+          ZROK2_FRONTEND_PORT: '8080'
+          RESULTS: ${{ runner.temp }}/account-scenario.json
+        run: bash tests/account-scenario/dangerous.linux.bash --disposable-instance
+        timeout-minutes: 12
+
+      # as in the docker job: what the canary and the tests left on the controller, read-only from its database
+      - name: Inventory the controller
+        if: ${{ !cancelled() && steps.deploy.outcome == 'success' }}
+        run: bash ./nfpm/dangerous.linux.test.bash --inventory
+
+      # each unit's state, redacted with the credentials in the controller configuration. the deployment step shows
+      # the journals itself when it fails: this separate invocation knows neither every credential they carry nor
+      # where the instance's journal begins, so it withholds them. it runs before the tear down, which removes that
+      # configuration.
+      - name: Show unit status on failure
+        if: failure()
+        run: bash ./nfpm/dangerous.linux.test.bash --diagnostics
+
+      # fails, without hiding an earlier failure, when the tear down fails or leaves a unit running, or a package or
+      # data directory it removes behind; influxdb2, its repository and the caches are kept on purpose
       - name: Tear down Linux instance
         if: always()
         run: bash ./nfpm/dangerous.linux.test.bash --only-clean
-
-      - name: Dump journals on failure
-        if: failure()
-        run: |
-          for svc in ziti-controller ziti-router \
-            zrok2-controller zrok2-frontend \
-            zrok2-metrics-bridge rabbitmq-server \
-            postgresql influxdb; do
-            echo "=== ${svc} ==="
-            sudo journalctl -u "${svc}" \
-              --no-pager -n 200 2>/dev/null || true
-          done

@@ -14,6 +14,8 @@ services:
       ZROK2_DANGEROUS_CANARY: "1"
       ZROK2_FRONTEND_PORT: ${ZROK2_FRONTEND_PORT:-8080}
       ZROK2_DNS_ZONE: ${ZROK2_DNS_ZONE:-localhost}
+      # set by dangerous.docker.test.bash, which takes the account token over and registers it
+      ZROK2_CANARY_HANDOVER: ${ZROK2_CANARY_HANDOVER:-}
       HOME: /tmp/canary
     entrypoint: ["/bin/bash", "-c"]
     command:
@@ -25,10 +27,16 @@ services:
 
         # Create a throwaway canary account and enable an environment.
         # ZROK2_API_ENDPOINT is already set — zrok2 enable bootstraps
-        # the environment in one shot.
+        # the environment in one shot. The account token is a credential:
+        # it is never printed. Run by dangerous.docker.test.bash, which sets
+        # ZROK2_CANARY_HANDOVER, it is handed over as a mask command, which
+        # the script registers in place of showing it.
         TOKEN=$$(zrok2 admin create account \
           "canary-$$(date +%s)@zrok.internal" "canarypass")
-        echo "canary account token: $${TOKEN}"
+        if [[ -n "$${ZROK2_CANARY_HANDOVER:-}" ]]; then
+          echo "::add-mask::$${TOKEN}"
+        fi
+        echo "canary account created"
         zrok2 enable "$${TOKEN}" --description canary-test
 
         # ── Test 1: Canary looper (random share token) ──────────────────
