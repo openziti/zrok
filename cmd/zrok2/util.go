@@ -58,7 +58,7 @@ func getEnvironmentAuthOptional(accountToken string) (env_core.Root, runtime.Cli
 	} else if accountToken != "" {
 		token = accountToken
 	} else {
-		return nil, nil, fmt.Errorf("no local environemnt found and no --acount-token provider; either enable an environ")
+		return nil, nil, fmt.Errorf("no local environemnt found and no --account-token provider; either enable an environ")
 	}
 
 	auth := httptransport.APIKeyAuth("X-TOKEN", "header", token)

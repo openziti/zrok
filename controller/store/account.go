@@ -54,7 +54,7 @@ func (str *Store) FindAccountWithEmail(email string, trx *sqlx.Tx) (*Account, er
 func (str *Store) FindAccountWithEmailAndDeleted(email string, trx *sqlx.Tx) (*Account, error) {
 	a := &Account{}
 	if err := trx.QueryRowx("select * from accounts where email = lower($1)", email).StructScan(a); err != nil {
-		return nil, pkgerrors.Wrap(err, "error selecting acount by email")
+		return nil, pkgerrors.Wrap(err, "error selecting account by email")
 	}
 	return a, nil
 }
