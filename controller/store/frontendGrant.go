@@ -32,7 +32,7 @@ func (str *Store) CreateFrontendGrant(frontendId, accountId int, trx *sqlx.Tx) (
 func (str *Store) DeleteFrontendGrant(frontendId, accountId int, trx *sqlx.Tx) error {
 	stmt, err := trx.Prepare("delete from frontend_grants where frontend_id = $1 and account_id = $2")
 	if err != nil {
-		return errors.Wrap(err, "error preparing frontend_grants delete for frontend and acount statement")
+		return errors.Wrap(err, "error preparing frontend_grants delete for frontend and account statement")
 	}
 	_, err = stmt.Exec(frontendId, accountId)
 	if err != nil {

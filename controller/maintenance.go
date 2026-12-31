@@ -72,7 +72,7 @@ func (ma *maintenanceRegistrationAgent) deleteExpiredAccountRequests() error {
 			return errors.Wrapf(err, "error deleting expired account requests before %v", timeout)
 		}
 		if err := trx.Commit(); err != nil {
-			return errors.Wrapf(err, "error committing expired acount requests deletion")
+			return errors.Wrapf(err, "error committing expired account requests deletion")
 		}
 	}
 
